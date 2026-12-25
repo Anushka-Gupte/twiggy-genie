@@ -13,6 +13,7 @@ import {
 import { and, eq } from 'drizzle-orm';
 import type { AppDatabase } from '../../db/client.js';
 import { cartItems, carts, dishes, restaurants } from '../../db/schema.js';
+import type { GuardrailAuditLog } from '../../guardrails/audit.js';
 import { assertDishAllowedForUser, assertRestaurantOpen } from '../../guardrails/policy.js';
 import { AppError } from '../../middleware/error-handler.js';
 import { calculateOrderPricing } from './pricing.js';
@@ -28,7 +29,10 @@ export interface CartSnapshot {
 }
 
 export class CartService {
-  constructor(private readonly db: AppDatabase) {}
+  constructor(
+    private readonly db: AppDatabase,
+    private readonly guardrailAudit?: GuardrailAuditLog,
+  ) {}
 
   async getCartSnapshot(profile: UserProfile): Promise<CartSnapshot> {
     const [cartRow] = await this.db
@@ -179,14 +183,18 @@ export class CartService {
 
     if (!isRemovalOnly) {
       // Code-level guardrails: never add from closed restaurant, never violate diet/allergens
-      assertRestaurantOpen(restaurant);
-      assertDishAllowedForUser(profile, {
-        id: dish.id,
-        name: dish.name,
-        vegType: dish.vegType as VegType,
-        jainFriendly: dish.jainFriendly,
-        allergens: dish.allergens,
-      });
+      assertRestaurantOpen(restaurant, profile.user_id, this.guardrailAudit);
+      assertDishAllowedForUser(
+        profile,
+        {
+          id: dish.id,
+          name: dish.name,
+          vegType: dish.vegType as VegType,
+          jainFriendly: dish.jainFriendly,
+          allergens: dish.allergens,
+        },
+        this.guardrailAudit,
+      );
     }
 
     let [cartRow] = await this.db

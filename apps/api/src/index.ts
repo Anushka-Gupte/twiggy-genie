@@ -12,4 +12,5 @@ export { AuthService, type AuthenticatedUser } from './modules/auth/auth.service
 export { CartService } from './modules/cart/cart.service.js';
 export { CatalogService } from './modules/catalog/catalog.service.js';
 export { OrderService } from './modules/orders/order.service.js';
+export { GuardrailAuditLog, type GuardrailAuditEvent, type GuardrailEventCode } from './guardrails/audit.js';
 export { OrderSimulator, type OrderStatusBroadcast } from './simulator/order-simulator.js';

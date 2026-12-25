@@ -26,7 +26,12 @@ import {
   orderItems,
   orders,
 } from '../../db/schema.js';
-import { assertDishAllowedForUser, assertRestaurantOpen } from '../../guardrails/policy.js';
+import type { GuardrailAuditLog } from '../../guardrails/audit.js';
+import {
+  assertDishAllowedForUser,
+  assertRestaurantOpen,
+  assertSafeDeliveryAddress,
+} from '../../guardrails/policy.js';
 import { AppError } from '../../middleware/error-handler.js';
 import type { OrderSimulator } from '../../simulator/order-simulator.js';
 import type { CartService } from '../cart/cart.service.js';
@@ -37,6 +42,7 @@ export class OrderService {
     private readonly db: AppDatabase,
     private readonly cartService: CartService,
     private readonly simulator: OrderSimulator,
+    private readonly guardrailAudit?: GuardrailAuditLog,
   ) {}
 
   async previewOrder(
@@ -51,17 +57,21 @@ export class OrderService {
       throw new AppError(400, 'EMPTY_CART', 'Your cart is empty. Add at least one dish first.');
     }
 
-    assertRestaurantOpen(snapshot.restaurant);
+    assertRestaurantOpen(snapshot.restaurant, profile.user_id, this.guardrailAudit);
 
     // Re-validate every dish against the user's current profile diet & allergens
     for (const { dish } of snapshot.rawDishes) {
-      assertDishAllowedForUser(profile, {
-        id: dish.id,
-        name: dish.name,
-        vegType: dish.vegType as VegType,
-        jainFriendly: dish.jainFriendly,
-        allergens: dish.allergens,
-      });
+      assertDishAllowedForUser(
+        profile,
+        {
+          id: dish.id,
+          name: dish.name,
+          vegType: dish.vegType as VegType,
+          jainFriendly: dish.jainFriendly,
+          allergens: dish.allergens,
+        },
+        this.guardrailAudit,
+      );
     }
 
     const cartHash = computeCartHash(
@@ -74,6 +84,12 @@ export class OrderService {
     );
 
     const deliveryAddress = input.delivery_address ?? profile.address;
+    assertSafeDeliveryAddress(
+      deliveryAddress,
+      profile.address,
+      profile.user_id,
+      this.guardrailAudit,
+    );
     const confirmationId = `conf_${randomUUID()}`;
     const expiresAt = new Date(now.getTime() + CONFIRMATION_TTL_SECONDS * 1000);
     const exceedsBudget = snapshot.view.total > profile.budget;
@@ -164,14 +180,16 @@ export class OrderService {
     }
 
     if (confirmation.requiresHighValueConfirmation && !input.high_value_confirmed) {
+      const details = {
+        total: confirmation.total,
+        threshold: HIGH_VALUE_THRESHOLD_INR,
+      };
+      this.guardrailAudit?.record('HIGH_VALUE_CONFIRMATION_REQUIRED', details, profile.user_id);
       throw new AppError(
         428,
         'HIGH_VALUE_CONFIRMATION_REQUIRED',
         `Order total ₹${confirmation.total} exceeds ₹${HIGH_VALUE_THRESHOLD_INR}. Ask the user to explicitly confirm this high-value order, then call place_order with high_value_confirmed: true.`,
-        {
-          total: confirmation.total,
-          threshold: HIGH_VALUE_THRESHOLD_INR,
-        },
+        details,
       );
     }
 
@@ -179,16 +197,20 @@ export class OrderService {
       throw new AppError(400, 'EMPTY_CART', 'Your cart is empty.');
     }
 
-    assertRestaurantOpen(snapshot.restaurant);
+    assertRestaurantOpen(snapshot.restaurant, profile.user_id, this.guardrailAudit);
 
     for (const { dish } of snapshot.rawDishes) {
-      assertDishAllowedForUser(profile, {
-        id: dish.id,
-        name: dish.name,
-        vegType: dish.vegType as VegType,
-        jainFriendly: dish.jainFriendly,
-        allergens: dish.allergens,
-      });
+      assertDishAllowedForUser(
+        profile,
+        {
+          id: dish.id,
+          name: dish.name,
+          vegType: dish.vegType as VegType,
+          jainFriendly: dish.jainFriendly,
+          allergens: dish.allergens,
+        },
+        this.guardrailAudit,
+      );
     }
 
     const currentHash = computeCartHash(

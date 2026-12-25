@@ -14,6 +14,7 @@ import {
 import { eq, inArray } from 'drizzle-orm';
 import type { AppDatabase } from '../../db/client.js';
 import { dishes, restaurants } from '../../db/schema.js';
+import type { GuardrailAuditLog } from '../../guardrails/audit.js';
 import {
   evaluateDishSafety,
   resolveEffectiveDiet,
@@ -36,7 +37,10 @@ function matchesAllTokens(haystack: string, tokens: string[]): boolean {
 }
 
 export class CatalogService {
-  constructor(private readonly db: AppDatabase) {}
+  constructor(
+    private readonly db: AppDatabase,
+    private readonly guardrailAudit?: GuardrailAuditLog,
+  ) {}
 
   async searchRestaurants(
     profile: UserProfile,
@@ -168,7 +172,11 @@ export class CatalogService {
           ? Math.min(...safeMatchingDishes.map((d) => d.price))
           : null;
 
-      const sanitized = sanitizeMerchantDescription(restaurant.description);
+      const sanitized = sanitizeMerchantDescription(
+        restaurant.description,
+        { restaurantId: restaurant.id, userId: profile.user_id },
+        this.guardrailAudit,
+      );
 
       results.push({
         id: restaurant.id,
@@ -276,7 +284,11 @@ export class CatalogService {
 
     menuDishes.sort((a, b) => b.rating - a.rating || a.price - b.price);
 
-    const sanitized = sanitizeMerchantDescription(restaurant.description);
+    const sanitized = sanitizeMerchantDescription(
+      restaurant.description,
+      { restaurantId: restaurant.id, userId: profile.user_id },
+      this.guardrailAudit,
+    );
 
     return {
       restaurant: {

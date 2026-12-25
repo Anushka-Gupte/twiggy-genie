@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import type { AppDatabase } from './db/client.js';
+import { GuardrailAuditLog } from './guardrails/audit.js';
 import { createAuthMiddleware } from './middleware/auth.js';
 import { AppError, errorHandler } from './middleware/error-handler.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
@@ -30,6 +31,7 @@ export interface AppServices {
   cartService: CartService;
   orderService: OrderService;
   orderSimulator: OrderSimulator;
+  guardrailAudit: GuardrailAuditLog;
 }
 
 export function createAppWithServices(options: CreateAppOptions): {
@@ -47,11 +49,12 @@ export function createAppWithServices(options: CreateAppOptions): {
   );
   app.use(express.json({ limit: '1mb' }));
 
+  const guardrailAudit = new GuardrailAuditLog();
   const authService = new AuthService(options.db, options.jwtSecret, options.jwtExpiresIn ?? '7d');
-  const catalogService = new CatalogService(options.db);
-  const cartService = new CartService(options.db);
+  const catalogService = new CatalogService(options.db, guardrailAudit);
+  const cartService = new CartService(options.db, guardrailAudit);
   const orderSimulator = new OrderSimulator(options.db, options.orderSimulatorStepSeconds ?? 15);
-  const orderService = new OrderService(options.db, cartService, orderSimulator);
+  const orderService = new OrderService(options.db, cartService, orderSimulator, guardrailAudit);
 
   const requireAuth = createAuthMiddleware(authService, options.jwtSecret);
 
@@ -87,6 +90,7 @@ export function createAppWithServices(options: CreateAppOptions): {
       cartService,
       orderService,
       orderSimulator,
+      guardrailAudit,
     },
   };
 }
