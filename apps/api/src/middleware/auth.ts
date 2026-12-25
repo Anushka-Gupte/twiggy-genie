@@ -7,10 +7,18 @@ export interface AuthenticatedRequest extends Request {
   auth?: AuthenticatedUser;
 }
 
-export function extractBearerToken(headerValue: string | undefined): string | null {
-  if (!headerValue) return null;
-  const match = /^Bearer\s+(.+)$/i.exec(headerValue.trim());
-  return match?.[1]?.trim() ?? null;
+export function extractBearerToken(
+  headerValue: string | undefined,
+  queryToken?: unknown,
+): string | null {
+  if (headerValue) {
+    const match = /^Bearer\s+(.+)$/i.exec(headerValue.trim());
+    if (match?.[1]) return match[1].trim();
+  }
+  if (typeof queryToken === 'string' && queryToken.trim().length > 0) {
+    return queryToken.trim();
+  }
+  return null;
 }
 
 export function createAuthMiddleware(authService: AuthService, jwtSecret: string) {
@@ -20,7 +28,7 @@ export function createAuthMiddleware(authService: AuthService, jwtSecret: string
     next: NextFunction,
   ): Promise<void> {
     try {
-      const token = extractBearerToken(req.headers.authorization);
+      const token = extractBearerToken(req.headers.authorization, req.query.token);
       if (!token) {
         throw new AppError(401, 'MISSING_TOKEN', 'Authorization Bearer token is required.');
       }

@@ -7,16 +7,35 @@ import { createAuthMiddleware } from './middleware/auth.js';
 import { AppError, errorHandler } from './middleware/error-handler.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { AuthService } from './modules/auth/auth.service.js';
+import { createCartRouter } from './modules/cart/cart.routes.js';
+import { CartService } from './modules/cart/cart.service.js';
+import { createCatalogRouter } from './modules/catalog/catalog.routes.js';
+import { CatalogService } from './modules/catalog/catalog.service.js';
+import { createOrderRouter } from './modules/orders/order.routes.js';
+import { OrderService } from './modules/orders/order.service.js';
 import { createProfileRouter } from './modules/profile/profile.routes.js';
+import { OrderSimulator } from './simulator/order-simulator.js';
 
 export interface CreateAppOptions {
   db: AppDatabase;
   jwtSecret: string;
   jwtExpiresIn?: string;
   corsOrigin?: string;
+  orderSimulatorStepSeconds?: number;
 }
 
-export function createApp(options: CreateAppOptions): Express {
+export interface AppServices {
+  authService: AuthService;
+  catalogService: CatalogService;
+  cartService: CartService;
+  orderService: OrderService;
+  orderSimulator: OrderSimulator;
+}
+
+export function createAppWithServices(options: CreateAppOptions): {
+  app: Express;
+  services: AppServices;
+} {
   const app = express();
 
   app.use(helmet());
@@ -29,6 +48,11 @@ export function createApp(options: CreateAppOptions): Express {
   app.use(express.json({ limit: '1mb' }));
 
   const authService = new AuthService(options.db, options.jwtSecret, options.jwtExpiresIn ?? '7d');
+  const catalogService = new CatalogService(options.db);
+  const cartService = new CartService(options.db);
+  const orderSimulator = new OrderSimulator(options.db, options.orderSimulatorStepSeconds ?? 15);
+  const orderService = new OrderService(options.db, cartService, orderSimulator);
+
   const requireAuth = createAuthMiddleware(authService, options.jwtSecret);
 
   app.get('/health', async (_req, res, next) => {
@@ -46,11 +70,27 @@ export function createApp(options: CreateAppOptions): Express {
 
   app.use('/api', createAuthRouter(authService));
   app.use('/api', requireAuth, createProfileRouter(authService));
+  app.use('/api', requireAuth, createCatalogRouter(catalogService));
+  app.use('/api', requireAuth, createCartRouter(cartService));
+  app.use('/api', requireAuth, createOrderRouter(orderService, orderSimulator));
 
   app.use((_req, _res, next) => {
     next(new AppError(404, 'NOT_FOUND', 'Route not found.'));
   });
 
   app.use(errorHandler);
-  return app;
+  return {
+    app,
+    services: {
+      authService,
+      catalogService,
+      cartService,
+      orderService,
+      orderSimulator,
+    },
+  };
+}
+
+export function createApp(options: CreateAppOptions): Express {
+  return createAppWithServices(options).app;
 }
