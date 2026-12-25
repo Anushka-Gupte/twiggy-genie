@@ -13,4 +13,6 @@ export { CartService } from './modules/cart/cart.service.js';
 export { CatalogService } from './modules/catalog/catalog.service.js';
 export { OrderService } from './modules/orders/order.service.js';
 export { GuardrailAuditLog, type GuardrailAuditEvent, type GuardrailEventCode } from './guardrails/audit.js';
+export { createMcpRouter } from './mcp/mcp.routes.js';
+export { createTwiggyMcpServer, type McpServiceDeps } from './mcp/twiggy-mcp-server.js';
 export { OrderSimulator, type OrderStatusBroadcast } from './simulator/order-simulator.js';

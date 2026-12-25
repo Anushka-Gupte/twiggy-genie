@@ -14,6 +14,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
     "@twiggy/shared": "*",
     "bcryptjs": "^3.0.2",
     "cors": "^2.8.5",

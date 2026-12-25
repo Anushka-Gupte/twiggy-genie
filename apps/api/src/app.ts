@@ -4,6 +4,7 @@ import express, { type Express } from 'express';
 import helmet from 'helmet';
 import type { AppDatabase } from './db/client.js';
 import { GuardrailAuditLog } from './guardrails/audit.js';
+import { createMcpRouter } from './mcp/mcp.routes.js';
 import { createAuthMiddleware } from './middleware/auth.js';
 import { AppError, errorHandler } from './middleware/error-handler.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
@@ -45,6 +46,14 @@ export function createAppWithServices(options: CreateAppOptions): {
     cors({
       origin: options.corsOrigin ? options.corsOrigin.split(',').map((o) => o.trim()) : true,
       credentials: true,
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'Accept',
+        'Mcp-Session-Id',
+        'MCP-Protocol-Version',
+      ],
+      exposedHeaders: ['Mcp-Session-Id'],
     }),
   );
   app.use(express.json({ limit: '1mb' }));
@@ -76,6 +85,11 @@ export function createAppWithServices(options: CreateAppOptions): {
   app.use('/api', requireAuth, createCatalogRouter(catalogService));
   app.use('/api', requireAuth, createCartRouter(cartService));
   app.use('/api', requireAuth, createOrderRouter(orderService, orderSimulator));
+  app.use(
+    '/mcp',
+    requireAuth,
+    createMcpRouter({ catalogService, cartService, orderService }),
+  );
 
   app.use((_req, _res, next) => {
     next(new AppError(404, 'NOT_FOUND', 'Route not found.'));
