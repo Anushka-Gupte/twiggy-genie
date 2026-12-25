@@ -1,0 +1,148 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {
+  AddToCartInputSchema,
+  CancelOrderInputSchema,
+  GetMenuInputSchema,
+  PlaceOrderInputSchema,
+  PreviewOrderInputSchema,
+  SearchRestaurantsInputSchema,
+  TrackOrderInputSchema,
+  ViewCartInputSchema,
+} from '@twiggy/shared';
+import { tool, type CoreTool } from 'ai';
+
+function parseMcpToolResponse(
+  result: Awaited<ReturnType<Client['callTool']>>,
+): Record<string, unknown> {
+  if (result.structuredContent && typeof result.structuredContent === 'object') {
+    return result.structuredContent as Record<string, unknown>;
+  }
+  const content = result.content as Array<{ type: string; text?: string }>;
+  const text = content.find((c) => c.type === 'text')?.text ?? '{}';
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return { raw: text, isError: Boolean(result.isError) };
+  }
+}
+
+/**
+ * Compact menu output slightly when large to stay comfortably within
+ * Gemini & Groq free-tier token-per-minute limits.
+ */
+function compactMenuForLlm(data: Record<string, unknown>): Record<string, unknown> {
+  const dishes = data.dishes;
+  if (!Array.isArray(dishes) || dishes.length <= 12) return data;
+  return {
+    ...data,
+    total_safe_dishes: dishes.length,
+    dishes: dishes.slice(0, 12),
+    note: `Showing top 12 of ${dishes.length} safe dishes. Pass a dish query or max_price to narrow further.`,
+  };
+}
+
+export interface ConnectedMcpTools {
+  tools: Record<string, CoreTool>;
+  close: () => Promise<void>;
+}
+
+/**
+ * Connects Genie directly to Twiggy's Streamable HTTP /mcp endpoint using the
+ * authenticated user's Bearer token, exposing the exact 8 MCP tools to Vercel AI SDK.
+ */
+export async function createMcpToolBridge(
+  mcpUrl: string,
+  bearerToken: string,
+): Promise<ConnectedMcpTools> {
+  const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
+    requestInit: {
+      headers: {
+        Authorization: `Bearer ${bearerToken}`,
+      },
+    },
+  });
+
+  const client = new Client({
+    name: 'twiggy-genie-web-agent',
+    version: '1.0.0',
+  });
+
+  await client.connect(transport);
+
+  async function invokeMcp(name: string, args: Record<string, unknown>) {
+    const result = await client.callTool({ name, arguments: args });
+    const parsed = parseMcpToolResponse(result);
+    if (result.isError) {
+      return { ok: false, ...parsed };
+    }
+    return name === 'get_menu' ? compactMenuForLlm(parsed) : parsed;
+  }
+
+  const tools: Record<string, CoreTool> = {
+    search_restaurants: tool({
+      description:
+        'Search Twiggy restaurants by city, cuisine, dish keyword, max_price, min_rating, max_eta_minutes, spice_level. Automatically respects user diet and allergens.',
+      parameters: SearchRestaurantsInputSchema,
+      execute: async (args) =>
+        invokeMcp('search_restaurants', {
+          ...args,
+          limit: Math.min(args.limit ?? 6, 8), // Token-lean for free-tier limits
+        }),
+    }),
+
+    get_menu: tool({
+      description:
+        'Get the safe menu for a restaurant_id (e.g. R001) with per-dish prices, spice levels, allergens, and delivery ETA.',
+      parameters: GetMenuInputSchema,
+      execute: async (args) => invokeMcp('get_menu', args),
+    }),
+
+    add_to_cart: tool({
+      description:
+        'Add a dish by dish_id to cart, update its quantity (mode="set"), or remove it (mode="set", quantity=0). Use replace_cart=true only if switching restaurants.',
+      parameters: AddToCartInputSchema,
+      execute: async (args) => invokeMcp('add_to_cart', args),
+    }),
+
+    view_cart: tool({
+      description:
+        'View the user current cart items, totals, delivery fee, taxes, ETA, and budget warnings.',
+      parameters: ViewCartInputSchema,
+      execute: async () => invokeMcp('view_cart', {}),
+    }),
+
+    preview_order: tool({
+      description:
+        'Generate an order preview and single-use confirmation_id. ALWAYS call this and show the full summary to the user BEFORE calling place_order.',
+      parameters: PreviewOrderInputSchema,
+      execute: async (args) => invokeMcp('preview_order', args),
+    }),
+
+    place_order: tool({
+      description:
+        'Place the order using confirmation_id from preview_order. ONLY call after explicit user confirmation ("yes"). For orders > ₹2,000, ONLY pass high_value_confirmed=true after a SECOND explicit confirmation.',
+      parameters: PlaceOrderInputSchema,
+      execute: async (args) => invokeMcp('place_order', args),
+    }),
+
+    track_order: tool({
+      description: 'Track live status and timeline events for an order_id.',
+      parameters: TrackOrderInputSchema,
+      execute: async (args) => invokeMcp('track_order', args),
+    }),
+
+    cancel_order: tool({
+      description: 'Cancel an order_id if not yet out for delivery.',
+      parameters: CancelOrderInputSchema,
+      execute: async (args) => invokeMcp('cancel_order', args),
+    }),
+  };
+
+  return {
+    tools,
+    close: async () => {
+      await client.close();
+    },
+  };
+}
