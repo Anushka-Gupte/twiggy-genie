@@ -52,3 +52,36 @@ export function createAuthMiddleware(authService: AuthService, jwtSecret: string
     }
   };
 }
+
+/**
+ * Attaches req.auth when a valid Bearer token is provided, or continues as a
+ * read-only guest (req.auth = undefined) for public catalog browsing endpoints.
+ */
+export function createOptionalAuthMiddleware(authService: AuthService, jwtSecret: string) {
+  return async function optionalAuth(
+    req: AuthenticatedRequest,
+    _res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const token = extractBearerToken(req.headers.authorization, req.query.token);
+      if (!token) {
+        next();
+        return;
+      }
+
+      try {
+        const payload = await verifyAuthToken(token, jwtSecret);
+        const authUser = await authService.getAuthenticatedUser(payload.sub);
+        if (authUser) {
+          req.auth = authUser;
+        }
+      } catch {
+        // Ignore invalid token on public read-only browsing routes
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}

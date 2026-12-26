@@ -7,7 +7,7 @@ import {
   type DietType,
   type UserProfile,
 } from '@twiggy/shared';
-import { X, Save } from 'lucide-react';
+import { Plus, Save, X } from 'lucide-react';
 import { useState } from 'react';
 import { patchProfile } from '@/lib/api-client';
 
@@ -24,6 +24,7 @@ export function ProfileDrawer({ token, profile, onClose, onUpdated }: ProfileDra
   const [address, setAddress] = useState(profile.address);
   const [diet, setDiet] = useState<DietType>(profile.diet);
   const [allergens, setAllergens] = useState<string[]>(profile.allergens);
+  const [customAllergen, setCustomAllergen] = useState('');
   const [budget, setBudget] = useState<number>(profile.budget);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +33,13 @@ export function ProfileDrawer({ token, profile, onClose, onUpdated }: ProfileDra
     setAllergens((prev) =>
       prev.includes(item) ? prev.filter((a) => a !== item) : [...prev, item],
     );
+  }
+
+  function addCustomAllergen() {
+    const cleaned = customAllergen.trim().toLowerCase().replace(/\s+/g, '_');
+    if (!cleaned) return;
+    setAllergens((prev) => (prev.includes(cleaned) ? prev : [...prev, cleaned]));
+    setCustomAllergen('');
   }
 
   async function handleSave(e: React.FormEvent) {
@@ -56,12 +64,16 @@ export function ProfileDrawer({ token, profile, onClose, onUpdated }: ProfileDra
     }
   }
 
+  const customAddedAllergens = allergens.filter(
+    (a) => !(KNOWN_ALLERGENS as readonly string[]).includes(a),
+  );
+
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex justify-end">
       <div className="w-full max-w-md bg-white h-full shadow-2xl flex flex-col">
         <div className="flex items-center justify-between px-5 py-4 border-b border-stone-200">
           <div>
-            <h2 className="text-base font-bold text-stone-900">Safety & Delivery Profile</h2>
+            <h2 className="text-base font-bold text-stone-900">Safety &amp; Delivery Profile</h2>
             <p className="text-xs text-stone-500">Enforced in backend code on every MCP tool call</p>
           </div>
           <button
@@ -144,8 +156,8 @@ export function ProfileDrawer({ token, profile, onClose, onUpdated }: ProfileDra
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-stone-700 mb-1.5">
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-stone-700">
               Allergens (Strict Blocklist)
             </label>
             <div className="flex flex-wrap gap-2">
@@ -166,6 +178,47 @@ export function ProfileDrawer({ token, profile, onClose, onUpdated }: ProfileDra
                   </button>
                 );
               })}
+
+              {customAddedAllergens.map((item) => (
+                <span
+                  key={item}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium bg-red-50 border border-red-400 text-red-700"
+                >
+                  {item.replace('_', ' ')}
+                  <button
+                    type="button"
+                    onClick={() => toggleAllergen(item)}
+                    aria-label={`Remove ${item}`}
+                    className="hover:text-red-900"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={customAllergen}
+                onChange={(e) => setCustomAllergen(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addCustomAllergen();
+                  }
+                }}
+                placeholder="Add custom allergen (e.g. sesame, mustard)"
+                className="flex-1 rounded-lg border border-stone-300 px-3 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                onClick={addCustomAllergen}
+                disabled={!customAllergen.trim()}
+                className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-stone-50 hover:bg-stone-100 disabled:opacity-40 px-3 py-1.5 text-xs font-medium text-stone-700"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add
+              </button>
             </div>
           </div>
 

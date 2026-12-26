@@ -36,6 +36,45 @@ function matchesAllTokens(haystack: string, tokens: string[]): boolean {
   return tokens.every((token) => lower.includes(token));
 }
 
+export interface CuisineSummary {
+  cuisine: string;
+  restaurant_count: number;
+  open_restaurant_count: number;
+  safe_dish_count: number;
+}
+
+export interface DiscoverDishItem {
+  id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  restaurant_city: string;
+  restaurant_cuisine: string;
+  restaurant_is_open: boolean;
+  name: string;
+  veg_type: VegType;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  price: number;
+  prep_minutes: number;
+  estimated_delivery_minutes: number;
+  rating: number;
+}
+
+export interface DiscoverDishesInput {
+  city?: string;
+  cuisine?: string;
+  query?: string;
+  max_price?: number;
+  min_rating?: number;
+  min_spice_level?: number;
+  max_spice_level?: number;
+  jain_only?: boolean;
+  within_budget?: boolean;
+  open_only?: boolean;
+  limit?: number;
+}
+
 export class CatalogService {
   constructor(
     private readonly db: AppDatabase,
@@ -307,6 +346,218 @@ export class CatalogService {
       excluded_allergens: profile.allergens,
       hidden_unsafe_count: hiddenUnsafeCount,
       dishes: menuDishes,
+    };
+  }
+
+  /**
+   * Computes cuisine categories dynamically from the seeded restaurants & dishes tables
+   * (never hardcoded counts), filtered optionally by city and respecting user diet/allergens.
+   */
+  async getCuisineSummaries(
+    profile: UserProfile,
+    cityInput?: string,
+  ): Promise<{ city: string | 'All'; cuisines: CuisineSummary[] }> {
+    const resolvedCity =
+      cityInput && cityInput.toLowerCase() !== 'all' ? normalizeCity(cityInput) : null;
+
+    if (cityInput && cityInput.toLowerCase() !== 'all' && !resolvedCity) {
+      throw new AppError(
+        400,
+        'INVALID_CITY',
+        `Unsupported city "${cityInput}". Supported cities: ${CITIES.join(', ')}.`,
+      );
+    }
+
+    const restRows = resolvedCity
+      ? await this.db.select().from(restaurants).where(eq(restaurants.city, resolvedCity))
+      : await this.db.select().from(restaurants);
+
+    const restIds = restRows.map((r) => r.id);
+    const dishRows =
+      restIds.length > 0
+        ? await this.db.select().from(dishes).where(inArray(dishes.restaurantId, restIds))
+        : [];
+
+    const restCuisineById = new Map<string, string>();
+    const map = new Map<string, CuisineSummary>();
+
+    for (const r of restRows) {
+      restCuisineById.set(r.id, r.cuisine);
+      const entry = map.get(r.cuisine) ?? {
+        cuisine: r.cuisine,
+        restaurant_count: 0,
+        open_restaurant_count: 0,
+        safe_dish_count: 0,
+      };
+      entry.restaurant_count += 1;
+      if (r.isOpen) entry.open_restaurant_count += 1;
+      map.set(r.cuisine, entry);
+    }
+
+    for (const d of dishRows) {
+      const cuisine = restCuisineById.get(d.restaurantId);
+      if (!cuisine) continue;
+      const safety = evaluateDishSafety(profile, {
+        name: d.name,
+        vegType: d.vegType as VegType,
+        jainFriendly: d.jainFriendly,
+        allergens: d.allergens,
+      });
+      if (!safety.safe) continue;
+      const entry = map.get(cuisine);
+      if (entry) entry.safe_dish_count += 1;
+    }
+
+    const cuisines = [...map.values()].sort(
+      (a, b) => b.restaurant_count - a.restaurant_count || a.cuisine.localeCompare(b.cuisine),
+    );
+
+    return {
+      city: resolvedCity ?? 'All',
+      cuisines,
+    };
+  }
+
+  /**
+   * Returns safe dishes from the real dataset joined with restaurants.
+   * Strictly enforces the authenticated user's diet and allergen guardrails in code —
+   * never returns a dish violating diet or allergen restrictions.
+   */
+  async discoverDishes(
+    profile: UserProfile,
+    input: DiscoverDishesInput = {},
+  ): Promise<{
+    city: string;
+    applied_diet: UserProfile['diet'];
+    excluded_allergens: string[];
+    total_matches: number;
+    dishes: DiscoverDishItem[];
+  }> {
+    const cityName = input.city ? normalizeCity(input.city) : profile.city;
+    if (!cityName) {
+      throw new AppError(
+        400,
+        'INVALID_CITY',
+        `Unsupported city "${input.city}". Supported cities: ${CITIES.join(', ')}.`,
+      );
+    }
+
+    const openOnly = input.open_only ?? true;
+    const limit = Math.min(Math.max(input.limit ?? 18, 1), 60);
+    const cuisineFilter = input.cuisine?.toLowerCase();
+    const queryTokens = input.query ? tokenizeQuery(input.query) : [];
+    const maxPrice = input.within_budget
+      ? Math.min(input.max_price ?? profile.budget, profile.budget)
+      : input.max_price;
+
+    const cityRestaurants = await this.db
+      .select()
+      .from(restaurants)
+      .where(eq(restaurants.city, cityName));
+
+    const eligibleRestaurants = cityRestaurants.filter((r) => {
+      if (openOnly && !r.isOpen) return false;
+      if (cuisineFilter && !r.cuisine.toLowerCase().includes(cuisineFilter)) return false;
+      return true;
+    });
+
+    if (eligibleRestaurants.length === 0) {
+      return {
+        city: cityName,
+        applied_diet: profile.diet,
+        excluded_allergens: profile.allergens,
+        total_matches: 0,
+        dishes: [],
+      };
+    }
+
+    const restById = new Map(eligibleRestaurants.map((r) => [r.id, r]));
+    const allDishes = await this.db
+      .select()
+      .from(dishes)
+      .where(inArray(dishes.restaurantId, [...restById.keys()]));
+
+    const results: DiscoverDishItem[] = [];
+
+    for (const dish of allDishes) {
+      const restaurant = restById.get(dish.restaurantId);
+      if (!restaurant) continue;
+
+      const safety = evaluateDishSafety(profile, {
+        name: dish.name,
+        vegType: dish.vegType as VegType,
+        jainFriendly: dish.jainFriendly,
+        allergens: dish.allergens,
+      });
+      if (!safety.safe) continue;
+
+      if (input.jain_only && !dish.jainFriendly) continue;
+      if (maxPrice !== undefined && dish.price > maxPrice) continue;
+      if (input.min_rating !== undefined && dish.rating < input.min_rating) continue;
+      if (input.min_spice_level !== undefined && dish.spiceLevel < input.min_spice_level) continue;
+      if (input.max_spice_level !== undefined && dish.spiceLevel > input.max_spice_level) continue;
+      if (
+        queryTokens.length > 0 &&
+        !matchesAllTokens(`${dish.name} ${restaurant.name} ${restaurant.cuisine}`, queryTokens)
+      ) {
+        continue;
+      }
+
+      const eta = calculateDeliveryEtaMinutes(
+        dish.prepMinutes,
+        { lat: restaurant.lat, lng: restaurant.lng },
+        { lat: profile.lat, lng: profile.lng },
+      );
+
+      results.push({
+        id: dish.id,
+        restaurant_id: restaurant.id,
+        restaurant_name: restaurant.name,
+        restaurant_city: restaurant.city,
+        restaurant_cuisine: restaurant.cuisine,
+        restaurant_is_open: restaurant.isOpen,
+        name: dish.name,
+        veg_type: dish.vegType as VegType,
+        jain_friendly: dish.jainFriendly,
+        spice_level: dish.spiceLevel,
+        allergens: dish.allergens,
+        price: dish.price,
+        prep_minutes: dish.prepMinutes,
+        estimated_delivery_minutes: eta.totalEtaMinutes,
+        rating: dish.rating,
+      });
+    }
+
+    // Spread dishes across different restaurants so discovery feels diverse and vibrant
+    results.sort(
+      (a, b) =>
+        b.rating - a.rating ||
+        a.estimated_delivery_minutes - b.estimated_delivery_minutes ||
+        a.price - b.price,
+    );
+
+    const diversified: DiscoverDishItem[] = [];
+    const seenPerRestaurant = new Map<string, number>();
+    const overflow: DiscoverDishItem[] = [];
+
+    for (const item of results) {
+      const count = seenPerRestaurant.get(item.restaurant_id) ?? 0;
+      if (count < 2) {
+        diversified.push(item);
+        seenPerRestaurant.set(item.restaurant_id, count + 1);
+      } else {
+        overflow.push(item);
+      }
+    }
+
+    const ordered = [...diversified, ...overflow];
+
+    return {
+      city: cityName,
+      applied_diet: profile.diet,
+      excluded_allergens: profile.allergens,
+      total_matches: ordered.length,
+      dishes: ordered.slice(0, limit),
     };
   }
 }

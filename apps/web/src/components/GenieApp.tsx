@@ -1,69 +1,104 @@
 'use client';
 
-import { useChat } from '@ai-sdk/react';
-import type { OrderView, UserProfile, ViewCartOutput } from '@twiggy/shared';
 import {
-  Bot,
-  Cpu,
-  LogOut,
-  MapPin,
-  Send,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  User,
-} from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+  getCityCentroid,
+  normalizeCity,
+  type OrderView,
+  type UserProfile,
+  type ViewCartOutput,
+} from '@twiggy/shared';
+import { AlertTriangle, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ApiClientError,
+  addDishToCart,
   clearUserCart,
   fetchCart,
   fetchOrders,
   fetchProfile,
+  patchProfile,
   updateCartQuantity,
 } from '@/lib/api-client';
 import { AuthModal } from './AuthModal';
-import { CartSidebar } from './CartSidebar';
-import { LiveOrderTracker } from './LiveOrderTracker';
-import { ProfileDrawer } from './ProfileDrawer';
-import { ToolCallTrace } from './ToolCallTrace';
+import type { DishCardData, RestaurantCardData } from './FoodCards';
+import { TopNav, type AppView } from './TopNav';
+import { CartCheckoutView } from './views/CartCheckoutView';
+import { DiscoverView } from './views/DiscoverView';
+import { ExploreView } from './views/ExploreView';
+import { FavouritesView } from './views/FavouritesView';
+import { GenieChatView } from './views/GenieChatView';
+import { OrdersView } from './views/OrdersView';
+import { ProfileView } from './views/ProfileView';
+import { RestaurantDetailView } from './views/RestaurantDetailView';
 
 const TOKEN_STORAGE_KEY = 'twiggy_genie_token';
 
-const STARTER_PROMPTS = [
-  'Order something spicy under ₹300 arriving within 30 mins',
-  'Suggest a top-rated dinner within my budget',
-  'I want something nice',
-  'Order 10 biryanis for the office',
-];
+interface SavedFavourites {
+  restaurants: RestaurantCardData[];
+  dishes: DishCardData[];
+}
 
-function extractPlacedOrderId(invocations: unknown): string | null {
-  if (!Array.isArray(invocations)) return null;
-  for (const inv of invocations) {
-    const rec = inv as {
-      toolName?: string;
-      state?: string;
-      result?: { order?: { order_id?: string } };
+function loadFavourites(userId: string): SavedFavourites {
+  try {
+    const raw = window.localStorage.getItem(`twiggy_favs_${userId}`);
+    if (!raw) return { restaurants: [], dishes: [] };
+    const parsed = JSON.parse(raw) as Partial<SavedFavourites>;
+    return {
+      restaurants: Array.isArray(parsed.restaurants) ? parsed.restaurants : [],
+      dishes: Array.isArray(parsed.dishes) ? parsed.dishes : [],
     };
-    if (rec.toolName === 'place_order' && rec.state === 'result' && rec.result?.order?.order_id) {
-      return rec.result.order.order_id;
-    }
+  } catch {
+    return { restaurants: [], dishes: [] };
   }
-  return null;
+}
+
+function makeGuestProfile(cityInput: string): UserProfile {
+  const city = normalizeCity(cityInput) ?? 'Bengaluru';
+  const coords = getCityCentroid(city);
+  return {
+    user_id: 'guest',
+    email: '',
+    name: 'Guest',
+    address: `Central ${city}`,
+    city,
+    lat: coords.lat,
+    lng: coords.lng,
+    diet: 'nonveg',
+    allergens: [],
+    budget: 500,
+  };
 }
 
 export function GenieApp() {
   const [token, setToken] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [guestCity, setGuestCity] = useState<string>('Bengaluru');
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [postAuthView, setPostAuthView] = useState<AppView | null>(null);
   const [cartData, setCartData] = useState<ViewCartOutput | null>(null);
   const [orders, setOrders] = useState<OrderView[]>([]);
   const [bootstrapping, setBootstrapping] = useState(true);
   const [cartBusy, setCartBusy] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
 
-  const [provider, setProvider] = useState<'auto' | 'gemini' | 'groq'>('auto');
+  const [activeView, setActiveView] = useState<AppView>('home');
+  const [selectedCuisine, setSelectedCuisine] = useState<string | undefined>(undefined);
+  const [selectedRestaurantId, setSelectedRestaurantId] = useState<string | null>(null);
+  const [pendingGeniePrompt, setPendingGeniePrompt] = useState<string | null>(null);
   const [configuredProviders, setConfiguredProviders] = useState<string[]>([]);
 
-  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const [favourites, setFavourites] = useState<SavedFavourites>({ restaurants: [], dishes: [] });
+  const [replacePromptDish, setReplacePromptDish] = useState<DishCardData | null>(null);
+  const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
+
+  const showToast = useCallback((text: string, tone: 'ok' | 'error' = 'ok') => {
+    setToast({ text, tone });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   const refreshCartAndOrders = useCallback(async (activeToken: string) => {
     try {
@@ -93,6 +128,7 @@ export function GenieApp() {
       .then((prof) => {
         setToken(stored);
         setProfile(prof);
+        setFavourites(loadFavourites(prof.user_id));
         return refreshCartAndOrders(stored);
       })
       .catch(() => {
@@ -101,40 +137,60 @@ export function GenieApp() {
       .finally(() => setBootstrapping(false));
   }, [refreshCartAndOrders]);
 
-  const {
-    messages,
-    input,
-    handleInputChange,
-    handleSubmit,
-    append,
-    status,
-    error: chatError,
-    setMessages,
-  } = useChat({
-    api: '/api/chat',
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    body: { provider },
-    onFinish: () => {
-      if (token) {
-        void refreshCartAndOrders(token);
+  const persistFavourites = useCallback(
+    (next: SavedFavourites) => {
+      setFavourites(next);
+      if (profile) {
+        window.localStorage.setItem(`twiggy_favs_${profile.user_id}`, JSON.stringify(next));
       }
     },
-  });
+    [profile],
+  );
 
-  const isStreaming = status === 'submitted' || status === 'streaming';
+  const cartQtyByDish = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const item of cartData?.cart.items ?? []) {
+      map[item.dish_id] = item.quantity;
+    }
+    return map;
+  }, [cartData]);
 
-  useEffect(() => {
-    chatScrollRef.current?.scrollTo({
-      top: chatScrollRef.current.scrollHeight,
-      behavior: 'smooth',
-    });
-  }, [messages, isStreaming]);
+  const favouriteRestaurantIds = useMemo(
+    () => new Set(favourites.restaurants.map((r) => r.id)),
+    [favourites.restaurants],
+  );
+
+  const favouriteDishIds = useMemo(
+    () => new Set(favourites.dishes.map((d) => d.id)),
+    [favourites.dishes],
+  );
+
+  const activeOrderCount = useMemo(
+    () => orders.filter((o) => o.status !== 'DELIVERED' && o.status !== 'CANCELLED').length,
+    [orders],
+  );
+
+  const isAuthenticated = Boolean(token && profile);
+  const effectiveProfile = useMemo(
+    () => profile ?? makeGuestProfile(guestCity),
+    [profile, guestCity],
+  );
+
+  function requireSignIn(targetView?: AppView, reason?: string) {
+    if (targetView) setPostAuthView(targetView);
+    if (reason) showToast(reason);
+    setAuthModalOpen(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 
   function handleAuthenticated(nextToken: string, nextProfile: UserProfile) {
     window.localStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
     setToken(nextToken);
     setProfile(nextProfile);
-    setMessages([]);
+    setFavourites(loadFavourites(nextProfile.user_id));
+    setAuthModalOpen(false);
+    setActiveView(postAuthView ?? 'home');
+    setPostAuthView(null);
     void refreshCartAndOrders(nextToken);
   }
 
@@ -144,7 +200,54 @@ export function GenieApp() {
     setProfile(null);
     setCartData(null);
     setOrders([]);
-    setMessages([]);
+    setFavourites({ restaurants: [], dishes: [] });
+    setAuthModalOpen(false);
+    setActiveView('home');
+    showToast('Signed out');
+  }
+
+  async function handleChangeCity(nextCity: string) {
+    if (!token || !profile) {
+      setGuestCity(nextCity);
+      showToast(`Browsing restaurants in ${nextCity}`);
+      return;
+    }
+    if (nextCity === profile.city) return;
+    try {
+      const updated = await patchProfile(token, { city: nextCity });
+      setProfile(updated);
+      showToast(`Switched delivery city to ${updated.city}`);
+      void refreshCartAndOrders(token);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to switch city', 'error');
+    }
+  }
+
+  async function handleAddDish(dish: DishCardData, replaceCart = false) {
+    if (!token) {
+      requireSignIn(activeView, 'Sign in to add dishes to your cart');
+      return;
+    }
+    setCartBusy(true);
+    try {
+      await addDishToCart(token, {
+        dish_id: dish.id,
+        quantity: 1,
+        mode: 'increment',
+        replace_cart: replaceCart,
+      });
+      await refreshCartAndOrders(token);
+      setReplacePromptDish(null);
+      showToast(`Added "${dish.name}" to cart`);
+    } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'DIFFERENT_RESTAURANT_IN_CART') {
+        setReplacePromptDish(dish);
+      } else {
+        showToast(err instanceof Error ? err.message : 'Could not add dish to cart', 'error');
+      }
+    } finally {
+      setCartBusy(false);
+    }
   }
 
   async function handleCartQtyChange(dishId: string, qty: number) {
@@ -153,6 +256,8 @@ export function GenieApp() {
     try {
       await updateCartQuantity(token, dishId, Math.max(0, qty));
       await refreshCartAndOrders(token);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update cart', 'error');
     } finally {
       setCartBusy(false);
     }
@@ -164,248 +269,290 @@ export function GenieApp() {
     try {
       await clearUserCart(token);
       await refreshCartAndOrders(token);
+      showToast('Cart cleared');
     } finally {
       setCartBusy(false);
     }
   }
 
+  function handleToggleFavouriteRestaurant(restaurant: RestaurantCardData) {
+    if (!token) {
+      requireSignIn(activeView, 'Sign in to save favourites');
+      return;
+    }
+    const exists = favouriteRestaurantIds.has(restaurant.id);
+    const nextRestaurants = exists
+      ? favourites.restaurants.filter((r) => r.id !== restaurant.id)
+      : [restaurant, ...favourites.restaurants];
+    persistFavourites({ ...favourites, restaurants: nextRestaurants });
+    showToast(exists ? `Removed ${restaurant.name} from favourites` : `Saved ${restaurant.name}`);
+  }
+
+  function handleToggleFavouriteDish(dish: DishCardData) {
+    if (!token) {
+      requireSignIn(activeView, 'Sign in to save favourites');
+      return;
+    }
+    const exists = favouriteDishIds.has(dish.id);
+    const nextDishes = exists
+      ? favourites.dishes.filter((d) => d.id !== dish.id)
+      : [dish, ...favourites.dishes];
+    persistFavourites({ ...favourites, dishes: nextDishes });
+    showToast(exists ? `Removed ${dish.name} from favourites` : `Saved ${dish.name}`);
+  }
+
+  function handleNavigate(view: AppView) {
+    const authOnlyViews: AppView[] = ['genie', 'orders', 'favourites', 'cart', 'profile'];
+    if (!isAuthenticated && authOnlyViews.includes(view)) {
+      requireSignIn(view, 'Sign in to continue');
+      return;
+    }
+    setAuthModalOpen(false);
+    setActiveView(view);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleAskGenie(prompt?: string) {
+    if (prompt) setPendingGeniePrompt(prompt);
+    if (!isAuthenticated) {
+      requireSignIn('genie', 'Sign in so Genie can personalize and order safely for you');
+      return;
+    }
+    setAuthModalOpen(false);
+    setActiveView('genie');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleExploreCuisine(cuisine?: string) {
+    setSelectedCuisine(cuisine);
+    setAuthModalOpen(false);
+    setActiveView('explore');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleOpenRestaurant(restaurantId: string) {
+    setSelectedRestaurantId(restaurantId);
+    setAuthModalOpen(false);
+    setActiveView('restaurant');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   if (bootstrapping) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-stone-500">
+      <div className="min-h-screen flex items-center justify-center bg-[#FFF8F1] text-sm text-[#858585]">
         Loading Twiggy Genie...
       </div>
     );
   }
 
-  if (!token || !profile) {
-    return <AuthModal onAuthenticated={handleAuthenticated} />;
+  if (authModalOpen && !isAuthenticated) {
+    return (
+      <AuthModal
+        onAuthenticated={handleAuthenticated}
+        onBackToDiscover={() => {
+          setAuthModalOpen(false);
+          setPostAuthView(null);
+        }}
+      />
+    );
   }
 
+  const showStandaloneLandingHero = !isAuthenticated && activeView === 'home';
+
   return (
-    <div className="h-screen flex flex-col bg-[#faf8f5]">
-      {/* Header */}
-      <header className="border-b border-stone-200 bg-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-xl bg-orange-600 text-white shadow-sm">
-            <Sparkles className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="font-bold text-base text-stone-900 leading-tight">Twiggy Genie</h1>
-              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
-                <ShieldCheck className="w-3 h-3" /> MCP Guardrails On
-              </span>
-            </div>
-            <div className="flex items-center gap-2 text-xs text-stone-500">
-              <span className="inline-flex items-center gap-1">
-                <MapPin className="w-3 h-3" /> {profile.city}
-              </span>
-              <span>·</span>
-              <span className="uppercase font-medium text-stone-700">{profile.diet}</span>
-              <span>·</span>
-              <span>Budget ₹{profile.budget}</span>
-              {profile.allergens.length > 0 && (
-                <>
-                  <span>·</span>
-                  <span className="text-red-600 font-medium">
-                    No {profile.allergens.join(', ')}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs">
-            <Cpu className="w-3.5 h-3.5 text-stone-500" />
-            <select
-              aria-label="LLM Provider"
-              value={provider}
-              onChange={(e) => setProvider(e.target.value as 'auto' | 'gemini' | 'groq')}
-              className="bg-transparent font-medium text-stone-700 focus:outline-none"
-            >
-              <option value="auto">Auto (Gemini → Groq)</option>
-              <option value="gemini">Gemini Flash (Free)</option>
-              <option value="groq">Groq Llama 3.3 (Free)</option>
-            </select>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setProfileOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 px-3 py-1.5 text-xs font-medium text-stone-700"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" /> Profile
-          </button>
-
-          <button
-            type="button"
-            onClick={handleLogout}
-            title="Sign out"
-            className="p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-500 hover:text-stone-900"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
-        </div>
-      </header>
-
-      {/* Warning banner if no LLM API keys are configured yet */}
-      {configuredProviders.length === 0 && (
-        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-900 text-center">
-          Add <code className="font-mono font-semibold">GOOGLE_GENERATIVE_AI_API_KEY</code> and/or{' '}
-          <code className="font-mono font-semibold">GROQ_API_KEY</code> to your root{' '}
-          <code className="font-mono">.env</code> to enable live Gemini &amp; Groq chat.
-        </div>
+    <div className="min-h-screen bg-[#FFF8F1] text-[#252525]">
+      {!showStandaloneLandingHero && (
+        <TopNav
+          activeView={activeView}
+          isAuthenticated={isAuthenticated}
+          profile={effectiveProfile}
+          cartItemCount={cartData?.cart.item_count ?? 0}
+          activeOrderCount={activeOrderCount}
+          onNavigate={handleNavigate}
+          onChangeCity={(c) => void handleChangeCity(c)}
+          onOpenAuth={() => requireSignIn(activeView)}
+          onLogout={handleLogout}
+        />
       )}
 
-      {/* Main Split Workspace */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0">
-        {/* Chat Column */}
-        <main className="flex-1 flex flex-col min-h-0">
-          <div ref={chatScrollRef} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-            {messages.length === 0 && (
-              <div className="max-w-2xl mx-auto py-8 text-center space-y-5">
-                <div className="inline-flex p-3 rounded-2xl bg-orange-100 text-orange-600">
-                  <Sparkles className="w-6 h-6" />
-                </div>
-                <div className="space-y-1">
-                  <h2 className="text-xl font-bold text-stone-900">
-                    Hey {profile.name}, what are you craving in {profile.city}?
-                  </h2>
-                  <p className="text-sm text-stone-500">
-                    Genie uses Twiggy MCP tools with code-enforced {profile.diet.toUpperCase()} diet
-                    {profile.allergens.length > 0
-                      ? ` and ${profile.allergens.join(', ')} allergen`
-                      : ''}{' '}
-                    protection.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-left">
-                  {STARTER_PROMPTS.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      onClick={() => void append({ role: 'user', content: prompt })}
-                      className="rounded-xl border border-stone-200 bg-white hover:border-orange-300 hover:bg-orange-50/40 px-3.5 py-2.5 text-xs text-stone-700 transition"
-                    >
-                      “{prompt}”
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="max-w-3xl mx-auto space-y-4">
-              {messages.map((message) => {
-                const isUser = message.role === 'user';
-                const placedOrderId = !isUser
-                  ? extractPlacedOrderId(message.toolInvocations)
-                  : null;
-
-                return (
-                  <div
-                    key={message.id}
-                    className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
-                  >
-                    {!isUser && (
-                      <div className="w-8 h-8 rounded-full bg-orange-600 text-white flex items-center justify-center shrink-0 mt-0.5">
-                        <Bot className="w-4 h-4" />
-                      </div>
-                    )}
-
-                    <div className={`max-w-[85%] space-y-2 ${isUser ? 'items-end' : 'items-start'}`}>
-                      {!isUser && message.toolInvocations && message.toolInvocations.length > 0 && (
-                        <ToolCallTrace invocations={message.toolInvocations} />
-                      )}
-
-                      {message.content && (
-                        <div
-                          className={`rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
-                            isUser
-                              ? 'bg-orange-600 text-white rounded-br-sm'
-                              : 'bg-white border border-stone-200 text-stone-800 rounded-bl-sm shadow-xs'
-                          }`}
-                        >
-                          {message.content}
-                        </div>
-                      )}
-
-                      {placedOrderId && (
-                        <LiveOrderTracker
-                          orderId={placedOrderId}
-                          token={token}
-                          onOrderChanged={() => void refreshCartAndOrders(token)}
-                        />
-                      )}
-                    </div>
-
-                    {isUser && (
-                      <div className="w-8 h-8 rounded-full bg-stone-200 text-stone-700 flex items-center justify-center shrink-0 mt-0.5">
-                        <User className="w-4 h-4" />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-
-              {chatError && (
-                <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs text-red-700">
-                  {chatError.message}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Composer */}
-          <form
-            onSubmit={handleSubmit}
-            className="border-t border-stone-200 bg-white p-3 sm:p-4"
-          >
-            <div className="max-w-3xl mx-auto flex gap-2">
-              <input
-                type="text"
-                value={input}
-                onChange={handleInputChange}
-                disabled={isStreaming}
-                placeholder='Ask Genie... e.g. "spicy veg under ₹300 in 30 mins" or "make it two"'
-                className="flex-1 rounded-xl border border-stone-300 px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:bg-stone-50"
-              />
-              <button
-                type="submit"
-                disabled={isStreaming || !input.trim()}
-                className="rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white px-4 py-2.5 text-sm font-semibold inline-flex items-center gap-1.5 transition"
-              >
-                <Send className="w-4 h-4" />
-                {isStreaming ? 'Thinking...' : 'Send'}
-              </button>
-            </div>
-          </form>
-        </main>
-
-        {/* Live Cart & Active Orders Sidebar */}
-        <CartSidebar
+      {activeView === 'home' && (
+        <DiscoverView
           token={token}
-          cartData={cartData}
-          orders={orders}
-          busy={cartBusy}
-          onUpdateQty={(dishId, qty) => void handleCartQtyChange(dishId, qty)}
-          onClearCart={() => void handleClearCart()}
-          onRefreshOrders={() => void refreshCartAndOrders(token)}
+          isAuthenticated={isAuthenticated}
+          profile={effectiveProfile}
+          cartItemCount={cartData?.cart.item_count ?? 0}
+          cartQtyByDish={cartQtyByDish}
+          favouriteRestaurantIds={favouriteRestaurantIds}
+          favouriteDishIds={favouriteDishIds}
+          cartBusy={cartBusy}
+          onNavigate={handleNavigate}
+          onOpenAuth={() => requireSignIn('home')}
+          onAskGenie={handleAskGenie}
+          onExploreCuisine={handleExploreCuisine}
+          onOpenRestaurant={handleOpenRestaurant}
+          onAddDish={(d) => void handleAddDish(d)}
+          onSetDishQty={(id, q) => void handleCartQtyChange(id, q)}
+          onToggleFavouriteRestaurant={handleToggleFavouriteRestaurant}
+          onToggleFavouriteDish={handleToggleFavouriteDish}
         />
-      </div>
+      )}
 
-      {profileOpen && (
-        <ProfileDrawer
+      {activeView === 'explore' && (
+        <ExploreView
+          token={token}
+          profile={effectiveProfile}
+          initialCuisine={selectedCuisine}
+          favouriteRestaurantIds={favouriteRestaurantIds}
+          onOpenRestaurant={handleOpenRestaurant}
+          onToggleFavouriteRestaurant={handleToggleFavouriteRestaurant}
+        />
+      )}
+
+      {activeView === 'restaurant' && selectedRestaurantId && (
+        <RestaurantDetailView
+          token={token}
+          restaurantId={selectedRestaurantId}
+          cartQtyByDish={cartQtyByDish}
+          isFavouriteRestaurant={favouriteRestaurantIds.has(selectedRestaurantId)}
+          favouriteDishIds={favouriteDishIds}
+          cartBusy={cartBusy}
+          onBack={() => handleNavigate('explore')}
+          onAskGenieAboutRestaurant={(name) =>
+            handleAskGenie(`Suggest the best safe dishes from ${name} within my budget`)
+          }
+          onAddDish={(d) => void handleAddDish(d)}
+          onSetDishQty={(id, q) => void handleCartQtyChange(id, q)}
+          onToggleFavouriteRestaurant={handleToggleFavouriteRestaurant}
+          onToggleFavouriteDish={handleToggleFavouriteDish}
+        />
+      )}
+
+      {activeView === 'genie' && token && profile && (
+        <GenieChatView
           token={token}
           profile={profile}
-          onClose={() => setProfileOpen(false)}
+          cartData={cartData}
+          orders={orders}
+          cartBusy={cartBusy}
+          pendingPrompt={pendingGeniePrompt}
+          configuredProviders={configuredProviders}
+          onConsumePendingPrompt={() => setPendingGeniePrompt(null)}
+          onRefreshCartAndOrders={() => void refreshCartAndOrders(token)}
+          onUpdateCartQty={(id, q) => void handleCartQtyChange(id, q)}
+          onClearCart={() => void handleClearCart()}
+        />
+      )}
+
+      {activeView === 'cart' && token && profile && (
+        <CartCheckoutView
+          token={token}
+          profile={profile}
+          cartData={cartData}
+          busy={cartBusy}
+          onUpdateQty={(id, q) => void handleCartQtyChange(id, q)}
+          onClearCart={() => void handleClearCart()}
+          onOrderPlaced={() => {
+            void refreshCartAndOrders(token);
+            showToast('Order placed! Tracking live updates now.');
+            handleNavigate('orders');
+          }}
+          onBrowseFood={() => handleNavigate('home')}
+        />
+      )}
+
+      {activeView === 'orders' && token && (
+        <OrdersView
+          token={token}
+          orders={orders}
+          onRefreshOrders={() => void refreshCartAndOrders(token)}
+          onReorderWithGenie={handleAskGenie}
+          onBrowseFood={() => handleNavigate('home')}
+        />
+      )}
+
+      {activeView === 'favourites' && token && (
+        <FavouritesView
+          favouriteRestaurants={favourites.restaurants}
+          favouriteDishes={favourites.dishes}
+          cartQtyByDish={cartQtyByDish}
+          cartBusy={cartBusy}
+          onOpenRestaurant={handleOpenRestaurant}
+          onAddDish={(d) => void handleAddDish(d)}
+          onSetDishQty={(id, q) => void handleCartQtyChange(id, q)}
+          onToggleFavouriteRestaurant={handleToggleFavouriteRestaurant}
+          onToggleFavouriteDish={handleToggleFavouriteDish}
+          onBrowseFood={() => handleNavigate('home')}
+        />
+      )}
+
+      {activeView === 'profile' && token && profile && (
+        <ProfileView
+          token={token}
+          profile={profile}
           onUpdated={(updated) => {
             setProfile(updated);
             void refreshCartAndOrders(token);
           }}
+          onLogout={handleLogout}
         />
+      )}
+
+      {/* Single-restaurant cart conflict modal */}
+      {replacePromptDish && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-[#E9E2DA] max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2 text-[#252525]">
+                <AlertTriangle className="w-5 h-5 text-[#F36B43] shrink-0" />
+                <h3 className="font-display font-bold text-base">Replace items in cart?</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReplacePromptDish(null)}
+                className="text-[#858585] hover:text-[#252525]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-[#6B6560]">
+              Your cart currently has items from{' '}
+              <strong className="text-[#252525]">{cartData?.cart.restaurant_name}</strong>. Clear
+              it and add <strong className="text-[#252525]">{replacePromptDish.name}</strong> from{' '}
+              <strong className="text-[#252525]">{replacePromptDish.restaurant_name}</strong>?
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setReplacePromptDish(null)}
+                className="rounded-xl border border-[#E9E2DA] px-4 py-2 text-xs font-semibold text-[#55514D] hover:bg-[#FFF8F1]"
+              >
+                Keep current cart
+              </button>
+              <button
+                type="button"
+                disabled={cartBusy}
+                onClick={() => void handleAddDish(replacePromptDish, true)}
+                className="rounded-xl bg-[#F36B43] hover:bg-[#E25B34] text-white px-4 py-2 text-xs font-semibold"
+              >
+                Replace &amp; add dish
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle Toast Feedback */}
+      {toast && (
+        <div
+          role="status"
+          className={`fixed bottom-20 md:bottom-6 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-semibold shadow-lg border ${
+            toast.tone === 'error'
+              ? 'bg-red-600 border-red-700 text-white'
+              : 'bg-[#252525] border-[#252525] text-white'
+          }`}
+        >
+          {toast.text}
+        </div>
       )}
     </div>
   );

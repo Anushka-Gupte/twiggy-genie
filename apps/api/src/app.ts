@@ -5,7 +5,7 @@ import helmet from 'helmet';
 import type { AppDatabase } from './db/client.js';
 import { GuardrailAuditLog } from './guardrails/audit.js';
 import { createMcpRouter } from './mcp/mcp.routes.js';
-import { createAuthMiddleware } from './middleware/auth.js';
+import { createAuthMiddleware, createOptionalAuthMiddleware } from './middleware/auth.js';
 import { AppError, errorHandler } from './middleware/error-handler.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { AuthService } from './modules/auth/auth.service.js';
@@ -41,10 +41,23 @@ export function createAppWithServices(options: CreateAppOptions): {
 } {
   const app = express();
 
+  const configuredOrigins = options.corsOrigin
+    ? options.corsOrigin.split(',').map((o) => o.trim())
+    : [];
+
   app.use(helmet());
   app.use(
     cors({
-      origin: options.corsOrigin ? options.corsOrigin.split(',').map((o) => o.trim()) : true,
+      origin: (origin, cb) => {
+        if (!origin) return cb(null, true);
+        if (configuredOrigins.length === 0 || configuredOrigins.includes(origin)) {
+          return cb(null, true);
+        }
+        if (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+          return cb(null, true);
+        }
+        return cb(new Error(`Origin ${origin} not allowed by CORS`));
+      },
       credentials: true,
       allowedHeaders: [
         'Content-Type',
@@ -66,6 +79,7 @@ export function createAppWithServices(options: CreateAppOptions): {
   const orderService = new OrderService(options.db, cartService, orderSimulator, guardrailAudit);
 
   const requireAuth = createAuthMiddleware(authService, options.jwtSecret);
+  const optionalAuth = createOptionalAuthMiddleware(authService, options.jwtSecret);
 
   app.get('/health', async (_req, res, next) => {
     try {
@@ -81,8 +95,8 @@ export function createAppWithServices(options: CreateAppOptions): {
   });
 
   app.use('/api', createAuthRouter(authService));
+  app.use('/api', optionalAuth, createCatalogRouter(catalogService));
   app.use('/api', requireAuth, createProfileRouter(authService));
-  app.use('/api', requireAuth, createCatalogRouter(catalogService));
   app.use('/api', requireAuth, createCartRouter(cartService));
   app.use('/api', requireAuth, createOrderRouter(orderService, orderSimulator));
   app.use(

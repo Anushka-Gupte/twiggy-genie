@@ -23,8 +23,8 @@ describe('Phase 5: Gemini + Groq Free-Tier LLM Router & Prompt Builder', () => {
     expect(resolveProviderOrder('auto', { GROQ_API_KEY: 'groq-key' })).toEqual(['groq']);
     expect(resolveProviderOrder('auto', {})).toEqual([]);
     expect(FREE_TIER_DEFAULT_MODELS).toEqual({
-      gemini: 'gemini-2.5-flash',
-      groq: 'llama-3.3-70b-versatile',
+      gemini: 'gemini-3.5-flash-lite',
+      groq: 'openai/gpt-oss-120b',
     });
   });
 

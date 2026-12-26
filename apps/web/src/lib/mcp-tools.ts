@@ -8,9 +8,21 @@ import {
   PreviewOrderInputSchema,
   SearchRestaurantsInputSchema,
   TrackOrderInputSchema,
-  ViewCartInputSchema,
 } from '@twiggy/shared';
 import { tool, type CoreTool } from 'ai';
+import { z } from 'zod';
+
+/**
+ * Gemini requires OBJECT tool parameter schemas to have at least one property;
+ * this optional flag keeps the schema valid across both Gemini and Groq while
+ * forwarding {} to the MCP view_cart tool.
+ */
+const ViewCartToolParamsSchema = z.object({
+  include_breakdown: z
+    .boolean()
+    .optional()
+    .describe('Include itemized price, GST, delivery fee, and budget breakdown'),
+});
 
 function parseMcpToolResponse(
   result: Awaited<ReturnType<Client['callTool']>>,
@@ -108,7 +120,7 @@ export async function createMcpToolBridge(
     view_cart: tool({
       description:
         'View the user current cart items, totals, delivery fee, taxes, ETA, and budget warnings.',
-      parameters: ViewCartInputSchema,
+      parameters: ViewCartToolParamsSchema,
       execute: async () => invokeMcp('view_cart', {}),
     }),
 

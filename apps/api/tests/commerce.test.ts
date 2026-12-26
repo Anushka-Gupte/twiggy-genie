@@ -435,4 +435,39 @@ describe('Phase 2: Commerce API, ETA, Cart, Orders & Simulator', () => {
     expect(cancel2.cancelled).toBe(true);
     expect(cancel2.status).toBe('CANCELLED');
   });
+
+  it('computes dynamic cuisine summaries and guardrail-filtered dish discovery via /api/cuisines and /api/dishes', async () => {
+    const token = await createUserToken({
+      diet: 'jain',
+      allergens: ['dairy', 'peanut'],
+      city: 'Bengaluru',
+      budget: 300,
+    });
+
+    const cuisinesRes = await request(app)
+      .get('/api/cuisines')
+      .set('Authorization', `Bearer ${token}`)
+      .query({ city: 'Bengaluru' });
+    expect(cuisinesRes.status).toBe(200);
+    expect(cuisinesRes.body.city).toBe('Bengaluru');
+    const totalRestaurants = (
+      cuisinesRes.body.cuisines as Array<{ restaurant_count: number }>
+    ).reduce((sum, c) => sum + c.restaurant_count, 0);
+    expect(totalRestaurants).toBe(20);
+
+    const dishesRes = await request(app)
+      .get('/api/dishes')
+      .set('Authorization', `Bearer ${token}`)
+      .query({ city: 'Bengaluru', within_budget: 'true', limit: 15 });
+    expect(dishesRes.status).toBe(200);
+    expect(dishesRes.body.dishes.length).toBeGreaterThan(0);
+
+    for (const dish of dishesRes.body.dishes) {
+      expect(dish.veg_type).toBe('veg');
+      expect(dish.jain_friendly).toBe(true);
+      expect(dish.price).toBeLessThanOrEqual(300);
+      expect(dish.allergens).not.toContain('dairy');
+      expect(dish.allergens).not.toContain('peanut');
+    }
+  });
 });

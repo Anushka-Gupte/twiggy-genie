@@ -7,28 +7,82 @@ import {
   type DietType,
   type UserProfile,
 } from '@twiggy/shared';
-import { Sparkles, ShieldCheck } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  Plus,
+  ShieldCheck,
+  Sparkles,
+  Store,
+  UtensilsCrossed,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { useState } from 'react';
-import { createDemoSession, loginUser, signupUser } from '@/lib/api-client';
+import { loginUser, signupUser } from '@/lib/api-client';
+import { TwiggyLogoMark } from './TwiggyLogo';
 
 interface AuthModalProps {
   onAuthenticated: (token: string, profile: UserProfile) => void;
+  onBackToDiscover?: () => void;
 }
 
-export function AuthModal({ onAuthenticated }: AuthModalProps) {
-  const [mode, setMode] = useState<'demo' | 'login' | 'signup'>('demo');
+interface FieldErrors {
+  name?: string;
+  email?: string;
+  password?: string;
+  address?: string;
+  budget?: string;
+}
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps) {
+  const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [forgotNotice, setForgotNotice] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [showPassword, setShowPassword] = useState(false);
 
-  // Shared fields
+  // Shared auth fields
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [name, setName] = useState('Anushka');
+
+  // Signup-only profile fields
+  const [name, setName] = useState('');
   const [city, setCity] = useState<string>('Bengaluru');
-  const [address, setAddress] = useState('Indiranagar, Bengaluru');
+  const [address, setAddress] = useState('');
   const [diet, setDiet] = useState<DietType>('veg');
-  const [allergens, setAllergens] = useState<string[]>(['peanut']);
-  const [budget, setBudget] = useState<number>(500);
+  const [allergens, setAllergens] = useState<string[]>([]);
+  const [customAllergen, setCustomAllergen] = useState('');
+  const [budget, setBudget] = useState<string>('500');
+
+  function clearFieldError(field: keyof FieldErrors) {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  }
+
+  function switchMode(nextMode: 'login' | 'signup') {
+    setMode(nextMode);
+    setPassword('');
+    setShowPassword(false);
+    setError(null);
+    setSuccessMessage(null);
+    setForgotNotice(false);
+    setFieldErrors({});
+  }
 
   function toggleAllergen(allergen: string) {
     setAllergens((prev) =>
@@ -36,240 +90,582 @@ export function AuthModal({ onAuthenticated }: AuthModalProps) {
     );
   }
 
+  function addCustomAllergen() {
+    const cleaned = customAllergen.trim().toLowerCase().replace(/\s+/g, '_');
+    if (!cleaned) return;
+    setAllergens((prev) => (prev.includes(cleaned) ? prev : [...prev, cleaned]));
+    setCustomAllergen('');
+  }
+
+  function validateForm(): FieldErrors {
+    const errors: FieldErrors = {};
+    const trimmedEmail = email.trim();
+
+    if (!trimmedEmail) {
+      errors.email = 'Please enter your email address.';
+    } else if (!EMAIL_REGEX.test(trimmedEmail)) {
+      errors.email = 'Please enter a valid email address.';
+    }
+
+    if (!password) {
+      errors.password = 'Please enter your password.';
+    } else if (password.length < 6) {
+      errors.password = 'Password must be at least 6 characters.';
+    }
+
+    if (mode === 'signup') {
+      if (!name.trim()) {
+        errors.name = 'Please enter your full name.';
+      }
+      if (!address.trim()) {
+        errors.address = 'Please enter your delivery address.';
+      }
+      const parsedBudget = Number(budget);
+      if (!Number.isFinite(parsedBudget) || parsedBudget < 100 || parsedBudget > 20000) {
+        errors.budget = 'Budget must be between ₹100 and ₹20,000.';
+      }
+    }
+
+    return errors;
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    setSuccessMessage(null);
+    setForgotNotice(false);
+
+    const errors = validateForm();
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      return;
+    }
+
     setLoading(true);
     try {
-      if (mode === 'demo') {
-        const res = await createDemoSession({
-          name: name.trim() || 'Guest Foodie',
-          city,
-          diet,
-          allergens,
-          budget,
-        });
-        onAuthenticated(res.token, res.profile);
-      } else if (mode === 'login') {
-        const res = await loginUser({ email, password });
+      if (mode === 'login') {
+        const res = await loginUser({ email: email.trim(), password });
+        setSuccessMessage('Signed in successfully. Opening Twiggy Genie...');
         onAuthenticated(res.token, res.profile);
       } else {
         const res = await signupUser({
-          email,
+          email: email.trim(),
           password,
-          name,
+          name: name.trim(),
           city,
-          address: address.trim() || undefined,
+          address: address.trim(),
           diet,
           allergens,
-          budget,
+          budget: Math.round(Number(budget) || 500),
         });
+        setSuccessMessage('Account created. Opening Twiggy Genie...');
         onAuthenticated(res.token, res.profile);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.');
+      setError(err instanceof Error ? err.message : 'Unable to authenticate. Please try again.');
     } finally {
       setLoading(false);
     }
   }
 
+  const customAddedAllergens = allergens.filter(
+    (a) => !(KNOWN_ALLERGENS as readonly string[]).includes(a),
+  );
+
+  const inputBase =
+    'w-full rounded-xl bg-white border px-3.5 py-2.5 text-sm text-[#252525] placeholder:text-[#858585]/80 transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-[#F36B43]/20';
+
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-orange-50 via-amber-50/40 to-stone-100">
-      <div className="w-full max-w-lg rounded-2xl bg-white shadow-xl border border-stone-200 overflow-hidden">
-        <div className="bg-gradient-to-r from-orange-600 to-amber-500 px-6 py-5 text-white">
+    <div className="min-h-screen w-full flex flex-col lg:flex-row bg-[#FFF8F1] text-[#252525] overflow-x-hidden">
+      {/* Left Section: Editorial Brand & Food Photography Hero */}
+      <section
+        aria-label="Twiggy Genie food showcase"
+        className="relative w-full lg:w-1/2 min-h-[270px] sm:min-h-[320px] lg:min-h-screen overflow-hidden flex flex-col justify-between bg-[#252525]"
+      >
+        <img
+          src="/auth-food-hero.jpg"
+          alt="Overhead Indian vegetarian thali featuring paneer curry, dal, aloo gobi, basmati rice, raita, gulab jamun, crispy papad, and warm naan on a wooden table"
+          className="absolute inset-0 w-full h-full object-cover object-center"
+        />
+        {/* Subtle top-and-bottom scrim preserving warm food colors while keeping white copy crisp */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/10 to-black/80"
+        />
+
+        {/* Top Bar: Compact Brand Identity (left) + Translucent Guardrails Pill (right) */}
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 p-5 sm:p-7 lg:p-10">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-white/15 backdrop-blur-sm">
-              <Sparkles className="w-5 h-5" />
+            <TwiggyLogoMark className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl shadow-md shadow-black/25 shrink-0" />
+            <div className="leading-tight">
+              <span className="font-display text-lg sm:text-xl font-bold tracking-tight text-white block">
+                Twiggy Genie
+              </span>
+              <span className="text-[11px] font-medium text-white/80 block">
+                AI Food Discovery &amp; Ordering
+              </span>
             </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight">Twiggy Genie</h1>
-              <p className="text-xs text-orange-50/90">
-                Safe AI food ordering over MCP — diet, allergen & budget guardrails enforced in code
+          </div>
+
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-black/30 backdrop-blur-md border border-white/20 px-3 py-1.5 text-[11px] sm:text-xs font-medium text-white/95">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#5EEAD4] shrink-0" aria-hidden="true" />
+            <span>Diet &amp; allergen checks</span>
+          </div>
+        </div>
+
+        {/* Bottom-Left Editorial Copy directly over the photography */}
+        <div className="relative z-10 p-5 sm:p-7 lg:p-10 pt-8 space-y-4 lg:space-y-5">
+          <div className="max-w-lg space-y-2.5">
+            <h2 className="font-display text-2xl sm:text-3xl lg:text-[42px] font-bold tracking-tight text-white leading-[1.12] drop-shadow-xs">
+              Good food. Made personal.
+            </h2>
+            <p className="text-xs sm:text-sm lg:text-[15px] text-white/90 leading-relaxed max-w-md">
+              Tell Genie what you&apos;re craving. Discover meals that match your taste,
+              preferences and budget.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-white/12 backdrop-blur-md border border-white/20 px-3 py-1.5 text-[11px] sm:text-xs font-medium text-white/95 whitespace-nowrap">
+              <Store className="w-3.5 h-3.5 text-[#F36B43] shrink-0" aria-hidden="true" />
+              120+ Restaurants
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-white/12 backdrop-blur-md border border-white/20 px-3 py-1.5 text-[11px] sm:text-xs font-medium text-white/95 whitespace-nowrap">
+              <Sparkles className="w-3.5 h-3.5 text-[#F36B43] shrink-0" aria-hidden="true" />
+              Smart Recommendations
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-white/12 backdrop-blur-md border border-white/20 px-3 py-1.5 text-[11px] sm:text-xs font-medium text-white/95 whitespace-nowrap">
+              <Clock className="w-3.5 h-3.5 text-[#F36B43] shrink-0" aria-hidden="true" />
+              Live Order Tracking
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Right Section: Sign-in / Sign-up Form Panel */}
+      <main className="w-full lg:w-1/2 flex flex-col justify-center items-center px-4 sm:px-8 lg:px-12 py-6 sm:py-8 lg:py-10 bg-[#FFF8F1]">
+        <div className="w-full max-w-[440px]">
+          {onBackToDiscover && (
+            <button
+              type="button"
+              onClick={onBackToDiscover}
+              className="mb-4 inline-flex items-center gap-1.5 text-xs font-semibold text-[#6B6560] hover:text-[#252525] transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Discover
+            </button>
+          )}
+          <div className="bg-white rounded-2xl border border-[#E9E2DA] shadow-[0_10px_35px_rgba(37,37,37,0.06)] p-6 sm:p-8 space-y-6">
+            {/* Heading & Subtitle */}
+            <div className="space-y-1.5">
+              <h1 className="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-[#252525]">
+                {mode === 'login' ? 'Welcome back!' : 'Create your account'}
+              </h1>
+              <p className="text-sm text-[#858585]">
+                {mode === 'login'
+                  ? 'Sign in to discover your next favourite meal.'
+                  : 'Set your taste, dietary and budget preferences once.'}
               </p>
             </div>
-          </div>
-        </div>
 
-        <div className="p-6">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-stone-100 mb-5 text-sm font-medium">
-            {(
-              [
-                ['demo', 'Quick Demo'],
-                ['login', 'Log In'],
-                ['signup', 'Sign Up'],
-              ] as const
-            ).map(([tab, label]) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => {
-                  setMode(tab);
-                  setError(null);
-                }}
-                className={`py-2 rounded-lg transition ${
-                  mode === tab
-                    ? 'bg-white text-orange-600 shadow-sm'
-                    : 'text-stone-600 hover:text-stone-900'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {mode !== 'demo' && (
-              <>
+            <form onSubmit={handleSubmit} noValidate className="space-y-4">
+              {mode === 'signup' && (
                 <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Email</label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1">Password</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
-                  />
-                </div>
-              </>
-            )}
-
-            {mode !== 'login' && (
-              <>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-stone-700 mb-1">Name</label>
-                    <input
-                      type="text"
-                      required
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-stone-700 mb-1">City</label>
-                    <select
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
-                    >
-                      {CITIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {mode === 'signup' && (
-                  <div>
-                    <label className="block text-xs font-medium text-stone-700 mb-1">
-                      Delivery Address
-                    </label>
-                    <input
-                      type="text"
-                      value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
-                    />
-                  </div>
-                )}
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-stone-700 mb-1">Diet</label>
-                    <select
-                      value={diet}
-                      onChange={(e) => setDiet(e.target.value as DietType)}
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
-                    >
-                      {DIET_TYPES.map((d) => (
-                        <option key={d} value={d}>
-                          {d.toUpperCase()}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-stone-700 mb-1">
-                      Default Budget (₹)
-                    </label>
-                    <input
-                      type="number"
-                      min={100}
-                      max={20000}
-                      step={50}
-                      value={budget}
-                      onChange={(e) => setBudget(Number(e.target.value) || 500)}
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-stone-700 mb-1.5">
-                    Allergens to Block Automatically
+                  <label
+                    htmlFor="auth-name"
+                    className="block text-xs font-semibold text-[#252525] mb-1.5"
+                  >
+                    Full name
                   </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {KNOWN_ALLERGENS.map((allergen) => {
-                      const active = allergens.includes(allergen);
-                      return (
-                        <button
+                  <input
+                    id="auth-name"
+                    type="text"
+                    autoComplete="name"
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      clearFieldError('name');
+                    }}
+                    placeholder="Enter your full name"
+                    aria-invalid={Boolean(fieldErrors.name)}
+                    aria-describedby={fieldErrors.name ? 'auth-name-error' : undefined}
+                    className={`${inputBase} ${
+                      fieldErrors.name
+                        ? 'border-red-400 focus:border-red-500'
+                        : 'border-[#E9E2DA] focus:border-[#F36B43]'
+                    }`}
+                  />
+                  {fieldErrors.name && (
+                    <p id="auth-name-error" className="mt-1 text-xs text-red-600">
+                      {fieldErrors.name}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Email Field */}
+              <div>
+                <label
+                  htmlFor="auth-email"
+                  className="block text-xs font-semibold text-[#252525] mb-1.5"
+                >
+                  Email address
+                </label>
+                <input
+                  id="auth-email"
+                  type="email"
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    clearFieldError('email');
+                  }}
+                  placeholder="Enter your email address"
+                  aria-invalid={Boolean(fieldErrors.email)}
+                  aria-describedby={fieldErrors.email ? 'auth-email-error' : undefined}
+                  className={`${inputBase} ${
+                    fieldErrors.email
+                      ? 'border-red-400 focus:border-red-500'
+                      : 'border-[#E9E2DA] focus:border-[#F36B43]'
+                  }`}
+                />
+                {fieldErrors.email && (
+                  <p id="auth-email-error" className="mt-1 text-xs text-red-600">
+                    {fieldErrors.email}
+                  </p>
+                )}
+              </div>
+
+              {/* Password Field */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label
+                    htmlFor="auth-password"
+                    className="block text-xs font-semibold text-[#252525]"
+                  >
+                    Password
+                  </label>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => setForgotNotice((prev) => !prev)}
+                      className="text-xs font-medium text-[#F36B43] hover:text-[#E25B34] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F36B43]/40 rounded transition-colors"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      clearFieldError('password');
+                    }}
+                    placeholder={
+                      mode === 'login' ? 'Enter your password' : 'Create a password (6+ chars)'
+                    }
+                    aria-invalid={Boolean(fieldErrors.password)}
+                    aria-describedby={fieldErrors.password ? 'auth-password-error' : undefined}
+                    className={`${inputBase} pr-11 ${
+                      fieldErrors.password
+                        ? 'border-red-400 focus:border-red-500'
+                        : 'border-[#E9E2DA] focus:border-[#F36B43]'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#858585] hover:text-[#252525] hover:bg-[#FFF8F1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F36B43]/40 transition-colors"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {fieldErrors.password && (
+                  <p id="auth-password-error" className="mt-1 text-xs text-red-600">
+                    {fieldErrors.password}
+                  </p>
+                )}
+                {forgotNotice && mode === 'login' && (
+                  <p className="mt-2 rounded-lg bg-[#FFF8F1] border border-[#E9E2DA] px-3 py-2 text-xs text-[#55514D]">
+                    Password recovery is managed by your account administrator. Need a fresh profile?
+                    Select <strong className="text-[#252525]">Sign up</strong> below.
+                  </p>
+                )}
+              </div>
+
+              {/* Signup-Only Fields */}
+              {mode === 'signup' && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="auth-city"
+                        className="block text-xs font-semibold text-[#252525] mb-1.5"
+                      >
+                        City
+                      </label>
+                      <select
+                        id="auth-city"
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        className={`${inputBase} border-[#E9E2DA] focus:border-[#F36B43]`}
+                      >
+                        {CITIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="auth-diet"
+                        className="block text-xs font-semibold text-[#252525] mb-1.5"
+                      >
+                        Diet
+                      </label>
+                      <select
+                        id="auth-diet"
+                        value={diet}
+                        onChange={(e) => setDiet(e.target.value as DietType)}
+                        className={`${inputBase} border-[#E9E2DA] focus:border-[#F36B43]`}
+                      >
+                        {DIET_TYPES.map((d) => (
+                          <option key={d} value={d}>
+                            {d.toUpperCase()}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="auth-address"
+                        className="block text-xs font-semibold text-[#252525] mb-1.5"
+                      >
+                        Delivery address
+                      </label>
+                      <input
+                        id="auth-address"
+                        type="text"
+                        value={address}
+                        onChange={(e) => {
+                          setAddress(e.target.value);
+                          clearFieldError('address');
+                        }}
+                        placeholder="12 MG Road, Indiranagar"
+                        aria-invalid={Boolean(fieldErrors.address)}
+                        aria-describedby={fieldErrors.address ? 'auth-address-error' : undefined}
+                        className={`${inputBase} ${
+                          fieldErrors.address
+                            ? 'border-red-400 focus:border-red-500'
+                            : 'border-[#E9E2DA] focus:border-[#F36B43]'
+                        }`}
+                      />
+                      {fieldErrors.address && (
+                        <p id="auth-address-error" className="mt-1 text-xs text-red-600">
+                          {fieldErrors.address}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="auth-budget"
+                        className="block text-xs font-semibold text-[#252525] mb-1.5"
+                      >
+                        Budget (₹)
+                      </label>
+                      <input
+                        id="auth-budget"
+                        type="number"
+                        min={100}
+                        max={20000}
+                        step={50}
+                        value={budget}
+                        onChange={(e) => {
+                          setBudget(e.target.value);
+                          clearFieldError('budget');
+                        }}
+                        aria-invalid={Boolean(fieldErrors.budget)}
+                        className={`${inputBase} ${
+                          fieldErrors.budget
+                            ? 'border-red-400 focus:border-red-500'
+                            : 'border-[#E9E2DA] focus:border-[#F36B43]'
+                        }`}
+                      />
+                      {fieldErrors.budget && (
+                        <p className="mt-1 text-xs text-red-600">{fieldErrors.budget}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-0.5">
+                    <label className="block text-xs font-semibold text-[#252525]">
+                      Allergens to check &amp; restrict
+                    </label>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {KNOWN_ALLERGENS.map((allergen) => {
+                        const active = allergens.includes(allergen);
+                        return (
+                          <button
+                            key={allergen}
+                            type="button"
+                            onClick={() => toggleAllergen(allergen)}
+                            aria-pressed={active}
+                            className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                              active
+                                ? 'bg-[#FFF0EB] border-[#F36B43] text-[#C84A24]'
+                                : 'bg-[#FFF8F1] border-[#E9E2DA] text-[#55514D] hover:border-[#F36B43]/60'
+                            }`}
+                          >
+                            {allergen.replace('_', ' ')}
+                          </button>
+                        );
+                      })}
+
+                      {customAddedAllergens.map((allergen) => (
+                        <span
                           key={allergen}
-                          type="button"
-                          onClick={() => toggleAllergen(allergen)}
-                          className={`px-2.5 py-1 rounded-full text-xs font-medium border transition ${
-                            active
-                              ? 'bg-red-50 border-red-400 text-red-700'
-                              : 'bg-stone-50 border-stone-200 text-stone-600 hover:bg-stone-100'
-                          }`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-[#FFF0EB] border border-[#F36B43] text-[#C84A24]"
                         >
                           {allergen.replace('_', ' ')}
-                        </button>
-                      );
-                    })}
+                          <button
+                            type="button"
+                            onClick={() => toggleAllergen(allergen)}
+                            aria-label={`Remove ${allergen}`}
+                            className="hover:text-[#252525]"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={customAllergen}
+                        onChange={(e) => setCustomAllergen(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addCustomAllergen();
+                          }
+                        }}
+                        placeholder="Add custom allergen (e.g. sesame, mustard)"
+                        aria-label="Add custom allergen"
+                        className="flex-1 rounded-xl bg-white border border-[#E9E2DA] px-3 py-2 text-xs text-[#252525] placeholder:text-[#858585]/80 focus:outline-none focus:border-[#F36B43] focus:ring-2 focus:ring-[#F36B43]/20"
+                      />
+                      <button
+                        type="button"
+                        onClick={addCustomAllergen}
+                        disabled={!customAllergen.trim()}
+                        className="inline-flex items-center gap-1 rounded-xl bg-[#FFF8F1] hover:bg-[#F36B43]/10 disabled:opacity-45 border border-[#E9E2DA] px-3 py-2 text-xs font-semibold text-[#252525] transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-[#F36B43]" /> Add
+                      </button>
+                    </div>
                   </div>
+                </>
+              )}
+
+              {/* Server Error Feedback */}
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-700 font-medium"
+                >
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <span>{error}</span>
                 </div>
-              </>
-            )}
+              )}
 
-            {error && (
-              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
-                {error}
-              </div>
-            )}
+              {/* Success Feedback */}
+              {successMessage && (
+                <div
+                  role="status"
+                  className="flex items-start gap-2 rounded-xl bg-[#F1FAF6] border border-[#26845B]/25 px-3.5 py-2.5 text-xs text-[#26845B] font-medium"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-[#26845B] shrink-0 mt-0.5" />
+                  <span>{successMessage}</span>
+                </div>
+              )}
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-xl bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white font-semibold py-2.5 text-sm transition flex items-center justify-center gap-2"
-            >
-              <ShieldCheck className="w-4 h-4" />
-              {loading
-                ? 'Connecting...'
-                : mode === 'demo'
-                  ? 'Start Ordering with Genie'
+              {/* Primary CTA */}
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full min-h-[44px] rounded-xl bg-[#F36B43] hover:bg-[#E25B34] active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold py-2.5 px-4 text-sm shadow-sm shadow-[#F36B43]/30 transition-all duration-150 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F36B43] focus-visible:ring-offset-2"
+              >
+                {loading && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                {loading
+                  ? mode === 'login'
+                    ? 'Signing in...'
+                    : 'Creating account...'
                   : mode === 'login'
-                    ? 'Log In'
-                    : 'Create Account & Start'}
-            </button>
-          </form>
+                    ? 'Sign in'
+                    : 'Create account'}
+              </button>
+            </form>
+
+            {/* Sign up / Sign in Toggle */}
+            <p className="text-center text-sm text-[#858585] pt-1">
+              {mode === 'login' ? (
+                <>
+                  Don&apos;t have an account?{' '}
+                  <button
+                    type="button"
+                    onClick={() => switchMode('signup')}
+                    className="font-semibold text-[#F36B43] hover:text-[#E25B34] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F36B43]/40 rounded transition-colors"
+                  >
+                    Sign up
+                  </button>
+                </>
+              ) : (
+                <>
+                  Already have an account?{' '}
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="font-semibold text-[#F36B43] hover:text-[#E25B34] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F36B43]/40 rounded transition-colors"
+                  >
+                    Sign in
+                  </button>
+                </>
+              )}
+            </p>
+          </div>
+
+          {/* Subtle Trust Indicators below the auth card */}
+          <div
+            aria-label="Account and ordering protections"
+            className="mt-5 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-[#858585]"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <UtensilsCrossed className="w-3.5 h-3.5 text-[#26845B]" aria-hidden="true" />
+              Dietary checks
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Wallet className="w-3.5 h-3.5 text-[#26845B]" aria-hidden="true" />
+              Budget controls
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-[#26845B]" aria-hidden="true" />
+              Secure account
+            </span>
+          </div>
         </div>
-      </div>
+      </main>
     </div>
   );
 }

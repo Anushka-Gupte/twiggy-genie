@@ -99,6 +99,7 @@ export function CartSidebar({
                       type="button"
                       disabled={busy}
                       onClick={() => onUpdateQty(item.dish_id, item.quantity - 1)}
+                      aria-label={`Decrease quantity of ${item.dish_name}`}
                       className="w-6 h-6 rounded-md border border-stone-300 flex items-center justify-center hover:bg-stone-100"
                     >
                       <Minus className="w-3 h-3" />
@@ -108,6 +109,7 @@ export function CartSidebar({
                       type="button"
                       disabled={busy}
                       onClick={() => onUpdateQty(item.dish_id, item.quantity + 1)}
+                      aria-label={`Increase quantity of ${item.dish_name}`}
                       className="w-6 h-6 rounded-md border border-stone-300 flex items-center justify-center hover:bg-stone-100"
                     >
                       <Plus className="w-3 h-3" />
