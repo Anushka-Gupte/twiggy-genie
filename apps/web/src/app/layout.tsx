@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { Inter, Plus_Jakarta_Sans } from 'next/font/google';
+import { AppShell } from '@/components/TopNav';
+import { AppProvider } from '@/context/AppContext';
 import './globals.css';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
@@ -30,7 +32,9 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${plusJakartaSans.variable} ${inter.variable}`}>
       <body className="antialiased min-h-screen bg-[#FFF8F1] text-[#252525] overflow-x-hidden">
-        {children}
+        <AppProvider>
+          <AppShell>{children}</AppShell>
+        </AppProvider>
       </body>
     </html>
   );

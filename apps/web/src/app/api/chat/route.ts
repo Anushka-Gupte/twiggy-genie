@@ -1,5 +1,5 @@
 import { type OrderView, type UserProfile } from '@twiggy/shared';
-import { convertToCoreMessages, streamText, type Message } from 'ai';
+import { convertToCoreMessages, generateText, streamText, type Message } from 'ai';
 import { createLanguageModel, resolveProviderOrder } from '@/lib/llm';
 import { createMcpToolBridge } from '@/lib/mcp-tools';
 import { buildGenieSystemPrompt } from '@/lib/prompt';
@@ -46,6 +46,40 @@ function formatError(err: unknown): string {
   }
 }
 
+/**
+ * Compacts older turns in multi-turn chat history before sending to the LLM so
+ * long sessions stay well within Gemini & Groq free-tier token-per-minute limits
+ * and never bloat payloads with stale search/menu JSON blobs.
+ *
+ * - Keeps at most the last 10 messages (~5 full turns).
+ * - Strips bulky `toolInvocations` from messages older than the most recent 2
+ *   messages (preserving the assistant's natural-language reply, while keeping
+ *   the latest turn's tool invocations intact for confirmation_id / follow-ups).
+ */
+function compactChatHistory(messages: Message[]): Message[] {
+  const recent = messages.slice(-10);
+  const keepToolsFromIdx = Math.max(0, recent.length - 2);
+
+  return recent
+    .map((msg, idx) => {
+      if (idx >= keepToolsFromIdx) {
+        return msg;
+      }
+      if (msg.role === 'assistant' && msg.toolInvocations && msg.toolInvocations.length > 0) {
+        const text =
+          msg.content?.trim() ||
+          `[Used tools: ${msg.toolInvocations.map((t) => t.toolName).join(', ')}]`;
+        return {
+          id: msg.id,
+          role: msg.role,
+          content: text,
+        } satisfies Message;
+      }
+      return msg;
+    })
+    .filter((msg) => Boolean(msg.content?.trim()) || Boolean(msg.toolInvocations?.length));
+}
+
 export async function POST(req: Request): Promise<Response> {
   const authHeader = req.headers.get('authorization');
   const bearerToken = authHeader?.replace(/^Bearer\s+/i, '').trim();
@@ -66,7 +100,7 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
-  const rawMessages = Array.isArray(body.messages) ? body.messages.slice(-16) : [];
+  const rawMessages = Array.isArray(body.messages) ? compactChatHistory(body.messages) : [];
   if (rawMessages.length === 0) {
     return Response.json(
       { error: { code: 'BAD_REQUEST', message: 'messages array is required.' } },
@@ -129,6 +163,7 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const providerErrors: string[] = [];
+  const encoder = new TextEncoder();
 
   for (let i = 0; i < providerOrder.length; i++) {
     const providerName = providerOrder[i]!;
@@ -136,17 +171,32 @@ export async function POST(req: Request): Promise<Response> {
 
     try {
       const resolved = createLanguageModel(providerName);
+      const stepToolResults: Array<{ toolName: string; result: unknown }> = [];
 
       const result = streamText({
         model: resolved.model,
         system,
         messages: coreMessages,
         tools: mcpBridge.tools,
-        maxSteps: 6,
+        maxSteps: 8,
+        maxRetries: 2,
         temperature: 0.2,
+        onStepFinish: ({ toolResults }) => {
+          const list = toolResults as unknown as Array<{ toolName?: string; result?: unknown }>;
+          if (Array.isArray(list)) {
+            for (const tr of list) {
+              if (tr?.toolName) {
+                stepToolResults.push({ toolName: tr.toolName, result: tr.result });
+              }
+            }
+          }
+        },
         onError: ({ error }) => {
           streamError = error;
-          console.error(`[Twiggy Genie] Provider ${providerName} (${resolved.modelId}) error:`, error);
+          console.error(
+            `[Twiggy Genie] Provider ${providerName} (${resolved.modelId}) error:`,
+            error,
+          );
         },
       });
 
@@ -165,7 +215,7 @@ export async function POST(req: Request): Promise<Response> {
       const firstText = first.value ? decoder.decode(first.value, { stream: true }) : '';
 
       if (streamError || firstText.trimStart().startsWith('3:')) {
-        await reader.cancel();
+        await reader.cancel().catch(() => {});
         const reason = streamError
           ? formatError(streamError)
           : firstText.replace(/^3:/, '').trim();
@@ -175,6 +225,9 @@ export async function POST(req: Request): Promise<Response> {
         );
         continue;
       }
+
+      let sawTextFrame = firstText.split('\n').some((line) => line.startsWith('0:'));
+      const chunkDecoder = new TextDecoder();
 
       const passthrough = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -190,18 +243,68 @@ export async function POST(req: Request): Promise<Response> {
           try {
             const next = await reader.read();
             if (next.done) {
+              // If the model spent all maxSteps calling tools and ended without a text reply,
+              // synthesize a concise final answer from the tool results so the user NEVER sees silence.
+              if (!sawTextFrame && !streamError && stepToolResults.length > 0) {
+                try {
+                  const recentToolsJson = JSON.stringify(stepToolResults.slice(-3)).slice(0, 6000);
+                  const fallbackSummary = await generateText({
+                    model: resolved.model,
+                    system,
+                    messages: [
+                      ...coreMessages,
+                      {
+                        role: 'user',
+                        content:
+                          `You just ran these Twiggy tools and got the results below. ` +
+                          `Do NOT call any tools — directly answer my previous message clearly and concisely with concrete dishes, prices (₹), and ETAs, or suggest the best available safe alternatives:\n${recentToolsJson}`,
+                      },
+                    ],
+                    temperature: 0.2,
+                  });
+                  const text = fallbackSummary.text.trim();
+                  if (text) {
+                    controller.enqueue(encoder.encode(`0:${JSON.stringify(text)}\n`));
+                  }
+                } catch (synthErr) {
+                  console.error('[Twiggy Genie] Post-tool summary fallback failed:', synthErr);
+                  controller.enqueue(
+                    encoder.encode(
+                      `0:${JSON.stringify(
+                        'I checked the restaurants and menus for you, but ran into a hiccup summarizing the options. Could you tell me which cuisine or dish you prefer so I can pull it right up?',
+                      )}\n`,
+                    ),
+                  );
+                }
+              }
               controller.close();
               await mcpBridge.close();
               return;
             }
-            controller.enqueue(next.value);
+            if (next.value) {
+              const decoded = chunkDecoder.decode(next.value, { stream: true });
+              if (!sawTextFrame && decoded.split('\n').some((line) => line.startsWith('0:'))) {
+                sawTextFrame = true;
+              }
+              controller.enqueue(next.value);
+            }
           } catch (err) {
-            controller.error(err);
+            // Never call controller.error() on an active HTTP chunked response — that
+            // causes browsers to surface an opaque "network error". Emit a clean AI SDK
+            // error frame (`3:...`) and close the stream gracefully instead.
+            const friendly = `${providerName} stream interrupted: ${formatError(err)}. Click Retry or switch provider.`;
+            console.error('[Twiggy Genie] Mid-stream pull error:', err);
+            try {
+              controller.enqueue(encoder.encode(`3:${JSON.stringify(friendly)}\n`));
+              controller.close();
+            } catch {
+              // Stream already closed by client
+            }
             await mcpBridge.close();
           }
         },
         async cancel() {
-          await reader.cancel();
+          await reader.cancel().catch(() => {});
           await mcpBridge.close();
         },
       });
@@ -210,6 +313,7 @@ export async function POST(req: Request): Promise<Response> {
         status: 200,
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
           'X-Vercel-AI-Data-Stream': 'v1',
           'X-Twiggy-Provider': resolved.provider,
           'X-Twiggy-Model': resolved.modelId,

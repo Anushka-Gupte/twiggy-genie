@@ -5,7 +5,6 @@ import {
   DIET_TYPES,
   KNOWN_ALLERGENS,
   type DietType,
-  type UserProfile,
 } from '@twiggy/shared';
 import {
   AlertCircle,
@@ -24,13 +23,15 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useEffect, useState } from 'react';
+import { sanitizeRedirectPath, useApp } from '@/context/AppContext';
 import { loginUser, signupUser } from '@/lib/api-client';
 import { TwiggyLogoMark } from './TwiggyLogo';
 
-interface AuthModalProps {
-  onAuthenticated: (token: string, profile: UserProfile) => void;
-  onBackToDiscover?: () => void;
+interface AuthScreenProps {
+  mode: 'login' | 'signup';
 }
 
 interface FieldErrors {
@@ -43,8 +44,14 @@ interface FieldErrors {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps) {
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
+export function AuthModal({ mode }: AuthScreenProps) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { isAuthenticated, bootstrapping, handleAuthenticated } = useApp();
+
+  const redirectTo = sanitizeRedirectPath(searchParams.get('redirect'), '/');
+  const sessionExpired = searchParams.get('expired') === '1';
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -65,6 +72,13 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
   const [customAllergen, setCustomAllergen] = useState('');
   const [budget, setBudget] = useState<string>('500');
 
+  // Logged-in users should not unnecessarily remain on /login or /signup
+  useEffect(() => {
+    if (!bootstrapping && isAuthenticated) {
+      router.replace(redirectTo);
+    }
+  }, [bootstrapping, isAuthenticated, redirectTo, router]);
+
   function clearFieldError(field: keyof FieldErrors) {
     setFieldErrors((prev) => {
       if (!prev[field]) return prev;
@@ -72,16 +86,6 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
       delete next[field];
       return next;
     });
-  }
-
-  function switchMode(nextMode: 'login' | 'signup') {
-    setMode(nextMode);
-    setPassword('');
-    setShowPassword(false);
-    setError(null);
-    setSuccessMessage(null);
-    setForgotNotice(false);
-    setFieldErrors({});
   }
 
   function toggleAllergen(allergen: string) {
@@ -145,8 +149,9 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
     try {
       if (mode === 'login') {
         const res = await loginUser({ email: email.trim(), password });
-        setSuccessMessage('Signed in successfully. Opening Twiggy Genie...');
-        onAuthenticated(res.token, res.profile);
+        setSuccessMessage('Signed in successfully. Redirecting...');
+        handleAuthenticated(res.token, res.profile);
+        router.replace(redirectTo);
       } else {
         const res = await signupUser({
           email: email.trim(),
@@ -159,7 +164,8 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
           budget: Math.round(Number(budget) || 500),
         });
         setSuccessMessage('Account created. Opening Twiggy Genie...');
-        onAuthenticated(res.token, res.profile);
+        handleAuthenticated(res.token, res.profile);
+        router.replace(redirectTo);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to authenticate. Please try again.');
@@ -175,6 +181,15 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
   const inputBase =
     'w-full rounded-xl bg-white border px-3.5 py-2.5 text-sm text-[#252525] placeholder:text-[#858585]/80 transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-[#F36B43]/20';
 
+  const alternateHref =
+    mode === 'login'
+      ? redirectTo !== '/'
+        ? `/signup?redirect=${encodeURIComponent(redirectTo)}`
+        : '/signup'
+      : redirectTo !== '/'
+        ? `/login?redirect=${encodeURIComponent(redirectTo)}`
+        : '/login';
+
   return (
     <div className="min-h-screen w-full flex flex-col lg:flex-row bg-[#FFF8F1] text-[#252525] overflow-x-hidden">
       {/* Left Section: Editorial Brand & Food Photography Hero */}
@@ -187,7 +202,6 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
           alt="Overhead Indian vegetarian thali featuring paneer curry, dal, aloo gobi, basmati rice, raita, gulab jamun, crispy papad, and warm naan on a wooden table"
           className="absolute inset-0 w-full h-full object-cover object-center"
         />
-        {/* Subtle top-and-bottom scrim preserving warm food colors while keeping white copy crisp */}
         <div
           aria-hidden="true"
           className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/10 to-black/80"
@@ -195,8 +209,8 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
 
         {/* Top Bar: Compact Brand Identity (left) + Translucent Guardrails Pill (right) */}
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 p-5 sm:p-7 lg:p-10">
-          <div className="flex items-center gap-2.5">
-            <TwiggyLogoMark className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl shadow-md shadow-black/25 shrink-0" />
+          <Link href="/" className="flex items-center gap-2.5">
+            <TwiggyLogoMark className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#FFF8F1] p-1 shadow-md shadow-black/25 shrink-0" />
             <div className="leading-tight">
               <span className="font-display text-lg sm:text-xl font-bold tracking-tight text-white block">
                 Twiggy Genie
@@ -205,7 +219,7 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
                 AI Food Discovery &amp; Ordering
               </span>
             </div>
-          </div>
+          </Link>
 
           <div className="inline-flex items-center gap-1.5 rounded-full bg-black/30 backdrop-blur-md border border-white/20 px-3 py-1.5 text-[11px] sm:text-xs font-medium text-white/95">
             <ShieldCheck className="w-3.5 h-3.5 text-[#5EEAD4] shrink-0" aria-hidden="true" />
@@ -245,17 +259,14 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
       {/* Right Section: Sign-in / Sign-up Form Panel */}
       <main className="w-full lg:w-1/2 flex flex-col justify-center items-center px-4 sm:px-8 lg:px-12 py-6 sm:py-8 lg:py-10 bg-[#FFF8F1]">
         <div className="w-full max-w-[440px]">
-          {onBackToDiscover && (
-            <button
-              type="button"
-              onClick={onBackToDiscover}
-              className="mb-4 inline-flex items-center gap-1.5 text-xs font-semibold text-[#6B6560] hover:text-[#252525] transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" /> Back to Discover
-            </button>
-          )}
+          <Link
+            href="/"
+            className="mb-4 inline-flex items-center gap-1.5 text-xs font-semibold text-[#6B6560] hover:text-[#252525] transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Discover
+          </Link>
+
           <div className="bg-white rounded-2xl border border-[#E9E2DA] shadow-[0_10px_35px_rgba(37,37,37,0.06)] p-6 sm:p-8 space-y-6">
-            {/* Heading & Subtitle */}
             <div className="space-y-1.5">
               <h1 className="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-[#252525]">
                 {mode === 'login' ? 'Welcome back!' : 'Create your account'}
@@ -266,6 +277,16 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
                   : 'Set your taste, dietary and budget preferences once.'}
               </p>
             </div>
+
+            {sessionExpired && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900 font-medium"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>Your session expired. Sign in again to continue where you left off.</span>
+              </div>
+            )}
 
             <form onSubmit={handleSubmit} noValidate className="space-y-4">
               {mode === 'signup' && (
@@ -579,7 +600,6 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
                 </>
               )}
 
-              {/* Server Error Feedback */}
               {error && (
                 <div
                   role="alert"
@@ -590,7 +610,6 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
                 </div>
               )}
 
-              {/* Success Feedback */}
               {successMessage && (
                 <div
                   role="status"
@@ -601,7 +620,6 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
                 </div>
               )}
 
-              {/* Primary CTA */}
               <button
                 type="submit"
                 disabled={loading}
@@ -618,35 +636,32 @@ export function AuthModal({ onAuthenticated, onBackToDiscover }: AuthModalProps)
               </button>
             </form>
 
-            {/* Sign up / Sign in Toggle */}
+            {/* Sign up / Sign in Route Link */}
             <p className="text-center text-sm text-[#858585] pt-1">
               {mode === 'login' ? (
                 <>
                   Don&apos;t have an account?{' '}
-                  <button
-                    type="button"
-                    onClick={() => switchMode('signup')}
+                  <Link
+                    href={alternateHref}
                     className="font-semibold text-[#F36B43] hover:text-[#E25B34] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F36B43]/40 rounded transition-colors"
                   >
                     Sign up
-                  </button>
+                  </Link>
                 </>
               ) : (
                 <>
                   Already have an account?{' '}
-                  <button
-                    type="button"
-                    onClick={() => switchMode('login')}
+                  <Link
+                    href={alternateHref}
                     className="font-semibold text-[#F36B43] hover:text-[#E25B34] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F36B43]/40 rounded transition-colors"
                   >
                     Sign in
-                  </button>
+                  </Link>
                 </>
               )}
             </p>
           </div>
 
-          {/* Subtle Trust Indicators below the auth card */}
           <div
             aria-label="Account and ordering protections"
             className="mt-5 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-[#858585]"

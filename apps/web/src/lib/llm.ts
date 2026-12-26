@@ -20,13 +20,48 @@ function cleanKey(value: string | undefined): string {
   return (value ?? '').trim().replace(/^['"]|['"]$/g, '').trim();
 }
 
+function isTransientNetworkError(err: unknown): boolean {
+  const msg = err instanceof Error ? `${err.name} ${err.message}` : String(err);
+  return /fetch failed|network|econnreset|etimedout|socket|terminated|undici|aborted/i.test(msg);
+}
+
+/**
+ * Lightweight fetch wrapper with 1 automatic retry on transient socket/5xx errors
+ * before any response body is consumed. Keeps connections reliable without burning quota.
+ */
+async function resilientFetch(
+  input: Parameters<typeof fetch>[0],
+  init?: Parameters<typeof fetch>[1],
+): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(input, init);
+      if (attempt === 0 && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        await res.body?.cancel().catch(() => {});
+        await new Promise((r) => setTimeout(r, 700));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastError = err;
+      if (attempt === 0 && !init?.signal?.aborted && isTransientNetworkError(err)) {
+        await new Promise((r) => setTimeout(r, 700));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError;
+}
+
 /**
  * Gemini 3 / 3.5 models require each tool `functionCall` part sent back in
  * multi-step conversations to carry its `thoughtSignature`.
- * This lightweight fetch wrapper preserves `thoughtSignature` from Gemini's
- * SSE/JSON responses and injects it (or Google's official bypass sentinel
- * `skip_thought_signature_validator`) on subsequent tool-call steps so
- * `@ai-sdk/google` v1 works seamlessly with Gemini 3.5 multi-step tool loops.
+ *
+ * Uses a zero-tee TransformStream (instead of `res.clone()`) so Node undici
+ * never hits backpressure/stream-abort "network error" during long multi-step
+ * SSE responses.
  */
 function createGeminiThoughtSignatureFetch(): typeof fetch {
   const sigByCallKey = new Map<string, string>();
@@ -42,7 +77,10 @@ function createGeminiThoughtSignatureFetch(): typeof fetch {
       if (!Array.isArray(parts)) continue;
       for (const part of parts) {
         if (!part || typeof part !== 'object') continue;
-        const rec = part as { functionCall?: { name?: unknown; args?: unknown }; thoughtSignature?: unknown };
+        const rec = part as {
+          functionCall?: { name?: unknown; args?: unknown };
+          thoughtSignature?: unknown;
+        };
         if (rec.functionCall && typeof rec.thoughtSignature === 'string') {
           sigByCallKey.set(makeKey(rec.functionCall), rec.thoughtSignature);
           if (sigByCallKey.size > 100) {
@@ -88,13 +126,22 @@ function createGeminiThoughtSignatureFetch(): typeof fetch {
       }
     }
 
-    const res = await fetch(input, nextInit);
-    const cloned = res.clone();
-    void cloned
-      .text()
-      .then((text) => {
-        if (text.includes('data:')) {
-          for (const line of text.split(/\r?\n/)) {
+    const res = await resilientFetch(input, nextInit);
+    if (!res.ok || !res.body) {
+      return res;
+    }
+
+    // Pass-through TransformStream observes SSE lines inline with zero stream teeing
+    const decoder = new TextDecoder();
+    let lineBuffer = '';
+    const observer = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        controller.enqueue(chunk);
+        try {
+          lineBuffer += decoder.decode(chunk, { stream: true });
+          const lines = lineBuffer.split(/\r?\n/);
+          lineBuffer = lines.pop() ?? '';
+          for (const line of lines) {
             const trimmed = line.trim();
             if (!trimmed.startsWith('data:')) continue;
             const jsonStr = trimmed.slice(5).trim();
@@ -102,20 +149,33 @@ function createGeminiThoughtSignatureFetch(): typeof fetch {
             try {
               captureFromJson(JSON.parse(jsonStr));
             } catch {
-              // Ignore partial chunk
+              // Partial or non-JSON SSE line
             }
           }
-        } else {
-          try {
-            captureFromJson(JSON.parse(text));
-          } catch {
-            // Ignore non-JSON response
+        } catch {
+          // Never interrupt pass-through stream on parse error
+        }
+      },
+      flush() {
+        const trimmed = lineBuffer.trim();
+        if (trimmed.startsWith('data:')) {
+          const jsonStr = trimmed.slice(5).trim();
+          if (jsonStr && jsonStr !== '[DONE]') {
+            try {
+              captureFromJson(JSON.parse(jsonStr));
+            } catch {
+              // Ignore trailing fragment
+            }
           }
         }
-      })
-      .catch(() => {});
+      },
+    });
 
-    return res;
+    return new Response(res.body.pipeThrough(observer), {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers,
+    });
   };
 }
 
@@ -181,13 +241,16 @@ export function createLanguageModel(
     throw new Error('GROQ_API_KEY is not configured.');
   }
   const modelId = env.GROQ_MODEL?.trim() || FREE_TIER_DEFAULT_MODELS.groq;
-  const groq = createGroq({ apiKey });
+  const groq = createGroq({
+    apiKey,
+    fetch: resilientFetch,
+  });
   return { provider: 'groq', modelId, model: groq(modelId) };
 }
 
 export function isRetryableProviderError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
-  return /429|rate.?limit|quota|resource_exhausted|too many requests|overloaded|503/i.test(
+  return /429|rate.?limit|quota|resource_exhausted|too many requests|overloaded|503|network|econnreset/i.test(
     message,
   );
 }

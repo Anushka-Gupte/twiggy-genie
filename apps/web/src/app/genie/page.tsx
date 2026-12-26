@@ -1,0 +1,563 @@
+'use client';
+
+import { useChat } from '@ai-sdk/react';
+import {
+  ArrowRight,
+  ArrowUp,
+  CakeSlice,
+  Clock,
+  Flame,
+  IndianRupee,
+  Leaf,
+  Loader2,
+  PanelRightClose,
+  PanelRightOpen,
+  RefreshCw,
+  Salad,
+  ShieldCheck,
+  ShoppingBag,
+} from 'lucide-react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { CartSidebar } from '@/components/CartSidebar';
+import { ChatMarkdown } from '@/components/genie/ChatMarkdown';
+import { ContextualActions } from '@/components/genie/ContextualActions';
+import {
+  GenieDishCards,
+  GenieRecommendationSkeleton,
+  extractRecommendedDishes,
+  extractRecommendedRestaurants,
+} from '@/components/genie/GenieDishCards';
+import { LiveOrderTracker } from '@/components/LiveOrderTracker';
+import { ProtectedRoute } from '@/components/NavigationChrome';
+import { ToolCallTrace } from '@/components/ToolCallTrace';
+import { TwiggyLogoMark } from '@/components/TwiggyLogo';
+import { useApp } from '@/context/AppContext';
+
+const WELCOME_SUGGESTIONS = [
+  {
+    label: 'Something spicy',
+    prompt: 'Find something spicy within my budget that arrives soon.',
+    icon: Flame,
+  },
+  {
+    label: 'Healthy meals',
+    prompt: 'Suggest healthy, light meal options available in my city.',
+    icon: Salad,
+  },
+  {
+    label: 'Under ₹300',
+    prompt: 'Show me tasty dishes under ₹300 that match my preferences.',
+    icon: IndianRupee,
+  },
+  {
+    label: 'Jain-friendly',
+    prompt: 'Find delicious Jain-friendly meals near me.',
+    icon: Leaf,
+  },
+  {
+    label: 'Quick delivery',
+    prompt: 'Suggest a great meal with the fastest delivery time.',
+    icon: Clock,
+  },
+  {
+    label: 'Something sweet',
+    prompt: 'Recommend popular desserts I can order right now.',
+    icon: CakeSlice,
+  },
+] as const;
+
+function extractPlacedOrderId(invocations: unknown): string | null {
+  if (!Array.isArray(invocations)) return null;
+  for (const inv of invocations) {
+    const rec = inv as {
+      toolName?: string;
+      state?: string;
+      result?: { order?: { order_id?: string } };
+    };
+    if (rec.toolName === 'place_order' && rec.state === 'result' && rec.result?.order?.order_id) {
+      return rec.result.order.order_id;
+    }
+  }
+  return null;
+}
+
+function formatChatError(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as { error?: { message?: string }; message?: string };
+    const msg = parsed.error?.message || parsed.message || raw;
+    if (/^network error$/i.test(msg.trim()) || /failed to fetch/i.test(msg)) {
+      return 'Connection to Genie was interrupted. Click Retry to continue.';
+    }
+    return msg;
+  } catch {
+    if (/^network error$/i.test(raw.trim()) || /failed to fetch/i.test(raw)) {
+      return 'Connection to Genie was interrupted. Click Retry to continue.';
+    }
+    return raw;
+  }
+}
+
+function GenieChatWorkspace() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const {
+    token,
+    profile,
+    cartData,
+    cartQtyByDish,
+    orders,
+    cartBusy,
+    configuredProviders,
+    refreshCartAndOrders,
+    addDish,
+    updateCartQty,
+    clearCart,
+  } = useApp();
+
+  const [desktopCartOpen, setDesktopCartOpen] = useState<boolean>(
+    () => (cartData?.cart.item_count ?? 0) > 0,
+  );
+  const [mobileCartOpen, setMobileCartOpen] = useState(false);
+  const prevCartCountRef = useRef<number>(cartData?.cart.item_count ?? 0);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const consumedQueryRef = useRef<string | null>(null);
+
+  const activeToken = token || '';
+  const activeProfile = profile!;
+
+  const {
+    messages,
+    input,
+    handleInputChange,
+    handleSubmit,
+    append,
+    reload,
+    status,
+    error: chatError,
+  } = useChat({
+    api: '/api/chat',
+    headers: { Authorization: `Bearer ${activeToken}` },
+    body: { provider: 'auto' },
+    onFinish: () => {
+      void refreshCartAndOrders();
+    },
+  });
+
+  const isStreaming = status === 'submitted' || status === 'streaming';
+  const queryPrompt = searchParams.get('q');
+
+  useEffect(() => {
+    if (queryPrompt && consumedQueryRef.current !== queryPrompt && !isStreaming) {
+      consumedQueryRef.current = queryPrompt;
+      router.replace('/genie', { scroll: false });
+      void append({ role: 'user', content: queryPrompt });
+    }
+  }, [queryPrompt, isStreaming, append, router]);
+
+  useEffect(() => {
+    chatScrollRef.current?.scrollTo({
+      top: chatScrollRef.current.scrollHeight,
+      behavior: 'smooth',
+    });
+  }, [messages, isStreaming]);
+
+  // Auto-resize multiline composer textarea cleanly up to 120px
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+  }, [input]);
+
+  const sendMessageText = useCallback(
+    (text: string) => {
+      const cleaned = text.trim();
+      if (!cleaned || isStreaming) return;
+      void append({ role: 'user', content: cleaned });
+    },
+    [append, isStreaming],
+  );
+
+  function handleComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (!isStreaming && input.trim()) {
+        handleSubmit(e as unknown as React.FormEvent<HTMLFormElement>);
+      }
+    }
+  }
+
+  // Auto-expand Live Cart on desktop when first item is added to an empty cart
+  useEffect(() => {
+    const nextCount = cartData?.cart.item_count ?? 0;
+    if (prevCartCountRef.current === 0 && nextCount > 0) {
+      setDesktopCartOpen(true);
+    }
+    prevCartCountRef.current = nextCount;
+  }, [cartData?.cart.item_count]);
+
+  const handleOpenCartFromChat = useCallback(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setMobileCartOpen(true);
+    } else {
+      setDesktopCartOpen(true);
+    }
+  }, []);
+
+  const handleUndoAdd = useCallback(
+    (dishId: string) => {
+      const currentQty = cartQtyByDish[dishId] ?? 0;
+      if (currentQty > 0) {
+        void updateCartQty(dishId, currentQty - 1);
+      } else {
+        sendMessageText('Please undo the last item added to my cart.');
+      }
+    },
+    [cartQtyByDish, updateCartQty, sendMessageText],
+  );
+
+  const cartItemCount = cartData?.cart.item_count ?? 0;
+  const cartTotal = cartData?.cart.total ?? 0;
+  const formattedAllergens =
+    activeProfile.allergens.length > 0
+      ? activeProfile.allergens.map((a) => a.replace(/_/g, ' ')).join(', ')
+      : null;
+
+  const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
+
+  return (
+    <div className="h-[calc(100dvh-4rem-3.5rem)] lg:h-[calc(100dvh-4rem)] overflow-hidden flex bg-[#FFF8F1]">
+      {/* Main Conversational Concierge Column */}
+      <div className="flex-1 min-w-0 flex flex-col h-full">
+        {/* Compact Concierge Context Bar */}
+        <div className="shrink-0 bg-[#FFF8F1]/95 backdrop-blur-xs border-b border-[#EFE3D7] px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+          <Link
+            href="/profile/preferences"
+            className="inline-flex items-center gap-1.5 text-xs text-[#57534E] hover:text-[#111111] transition-colors min-w-0"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-[#26845B] shrink-0" />
+            <span className="truncate">
+              Preferences:{' '}
+              <strong className="text-[#111111]">{activeProfile.diet.toUpperCase()}</strong>
+              {formattedAllergens ? ` · No ${formattedAllergens}` : ''} · Budget ₹
+              {activeProfile.budget}
+            </span>
+          </Link>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Desktop Collapsible Live Cart Toggle */}
+            <button
+              type="button"
+              onClick={() => setDesktopCartOpen((v) => !v)}
+              aria-expanded={desktopCartOpen}
+              className={`hidden lg:inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                desktopCartOpen
+                  ? 'bg-[#FFEFE6] border-[#F3D2BE] text-[#E0562F]'
+                  : 'bg-white hover:bg-[#FFEFE6] border-[#E7DACD] hover:border-[#F36B43] text-[#252525] hover:text-[#E0562F]'
+              }`}
+            >
+              <ShoppingBag className="w-3.5 h-3.5 text-[#F36B43]" />
+              <span>Live Cart</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
+                  cartItemCount > 0
+                    ? 'bg-[#F36B43] text-white'
+                    : 'bg-[#F3ECE4] text-[#6B6560]'
+                }`}
+              >
+                {cartItemCount}
+              </span>
+              {cartTotal > 0 && <span>· ₹{cartTotal}</span>}
+              {desktopCartOpen ? (
+                <PanelRightClose className="w-3.5 h-3.5 opacity-80" />
+              ) : (
+                <PanelRightOpen className="w-3.5 h-3.5 opacity-80" />
+              )}
+            </button>
+
+            {/* Mobile / Tablet Live Cart Drawer Trigger */}
+            <button
+              type="button"
+              onClick={() => setMobileCartOpen(true)}
+              className="lg:hidden inline-flex items-center gap-1.5 rounded-full bg-[#FFEFE6] hover:bg-[#F36B43] text-[#E0562F] hover:text-white border border-[#F3D2BE] px-3 py-1 text-xs font-semibold transition-colors"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>Cart</span>
+              <span className="px-1.5 py-0.5 rounded-full bg-[#F36B43] text-white text-[10px] font-bold leading-none">
+                {cartItemCount}
+              </span>
+              {cartTotal > 0 && <span className="hidden sm:inline">· ₹{cartTotal}</span>}
+            </button>
+          </div>
+        </div>
+
+        {configuredProviders.length === 0 && (
+          <div className="shrink-0 bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-900 text-center">
+            Add <code className="font-mono font-semibold">GOOGLE_GENERATIVE_AI_API_KEY</code> and/or{' '}
+            <code className="font-mono font-semibold">GROQ_API_KEY</code> to{' '}
+            <code className="font-mono">apps/web/.env.local</code> to enable live Genie chat.
+          </div>
+        )}
+
+        {/* Scrollable Conversation Area */}
+        <div ref={chatScrollRef} className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 sm:py-6">
+          {messages.length === 0 ? (
+            /* 1. Inviting Welcome Screen — Big Bold Outline Logo -> Headline -> Info & Chips */
+            <div className="min-h-full max-w-2xl mx-auto flex flex-col items-center justify-start sm:justify-center text-center py-6 sm:py-10 space-y-6 animate-genie-in">
+              <div className="flex flex-col items-center space-y-4">
+                <img
+                  src="/twiggy-chef-hero.png"
+                  alt="Twiggy Genie chef illustration"
+                  width={136}
+                  height={136}
+                  className="w-28 h-28 sm:w-36 sm:h-36 object-contain select-none"
+                />
+
+                <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#111111]">
+                  What are you craving today?
+                </h1>
+              </div>
+
+              <div className="space-y-5 w-full flex flex-col items-center">
+                <p className="text-sm text-[#57534E] max-w-lg mx-auto leading-relaxed">
+                  Tell Genie your mood, budget, or spice level — I&apos;ll explore live menus in{' '}
+                  <strong className="text-[#252525]">{activeProfile.city}</strong>, check your{' '}
+                  <strong className="text-[#252525]">{activeProfile.diet.toUpperCase()}</strong>
+                  {formattedAllergens ? ` & ${formattedAllergens}-free` : ''} preferences, and
+                  preview every order before you confirm.
+                </p>
+
+                {/* Suggestion Chips */}
+                <div className="w-full max-w-xl flex flex-wrap items-center justify-center gap-2.5">
+                  {WELCOME_SUGGESTIONS.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.label}
+                        type="button"
+                        disabled={isStreaming}
+                        onClick={() => sendMessageText(item.prompt)}
+                        className="inline-flex items-center gap-2 rounded-full bg-white hover:bg-[#FFEFE6] border border-[#E7DACD] hover:border-[#F36B43] px-4 py-2.5 text-xs sm:text-[13px] font-semibold text-[#252525] hover:text-[#D94E26] shadow-[0_2px_8px_rgba(37,37,37,0.03)] transition-all disabled:opacity-50"
+                      >
+                        <Icon className="w-3.5 h-3.5 text-[#F36B43]" />
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* 2. Polished Multi-Turn Conversation Feed */
+            <div className="max-w-3xl mx-auto space-y-6 pb-4">
+              {messages.map((message) => {
+                const isUser = message.role === 'user';
+                const isLatestAssistant = !isUser && message.id === lastAssistantId;
+                const invocations = !isUser ? message.toolInvocations : undefined;
+                const placedOrderId = !isUser ? extractPlacedOrderId(invocations) : null;
+
+                const recommendedDishes = !isUser
+                  ? extractRecommendedDishes(invocations, message.content || '')
+                  : [];
+                const recommendedRestaurants = !isUser
+                  ? extractRecommendedRestaurants(invocations, message.content || '')
+                  : [];
+
+                const isSearchingMenuNow =
+                  isLatestAssistant &&
+                  isStreaming &&
+                  Boolean(
+                    invocations?.some(
+                      (i) =>
+                        (i.toolName === 'search_restaurants' || i.toolName === 'get_menu') &&
+                        i.state !== 'result',
+                    ),
+                  );
+
+                if (isUser) {
+                  return (
+                    <div
+                      key={message.id}
+                      className="flex justify-end animate-genie-in"
+                    >
+                      <div className="max-w-[82%] sm:max-w-[75%] rounded-2xl rounded-br-sm bg-[#FFEFE6] border border-[#F4D5C1] px-4 py-2.5 text-[14.5px] leading-relaxed text-[#111111] shadow-2xs whitespace-pre-wrap">
+                        {message.content}
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={message.id}
+                    className="flex items-start gap-3 animate-genie-in"
+                  >
+                    {/* Genie Avatar */}
+                    <div className="w-8 h-8 rounded-full bg-[#FFEFE6] border border-[#F4D5C1] flex items-center justify-center shrink-0 mt-0.5">
+                      <TwiggyLogoMark className="w-6 h-6" />
+                    </div>
+
+                    {/* Genie Content Stack (clean open typography, no heavy outer card) */}
+                    <div className="flex-1 min-w-0 space-y-3">
+                      {invocations && invocations.length > 0 && (
+                        <ToolCallTrace invocations={invocations} />
+                      )}
+
+                      {message.content && <ChatMarkdown content={message.content} />}
+
+                      {/* Skeleton while searching menus / recommendations */}
+                      {isSearchingMenuNow && recommendedDishes.length === 0 && (
+                        <GenieRecommendationSkeleton />
+                      )}
+
+                      {!message.content && isLatestAssistant && isStreaming && !isSearchingMenuNow && (
+                        <div className="inline-flex items-center gap-2 text-xs text-[#6B6560] py-1">
+                          <Loader2 className="w-3.5 h-3.5 text-[#F36B43] animate-spin" />
+                          <span>Genie is preparing your reply...</span>
+                        </div>
+                      )}
+
+                      {/* Rich Inline Food / Restaurant Recommendation Cards */}
+                      {(recommendedDishes.length > 0 || recommendedRestaurants.length > 0) && (
+                        <GenieDishCards
+                          dishes={recommendedDishes}
+                          restaurants={recommendedRestaurants}
+                          userDiet={activeProfile.diet}
+                          cartQtyByDish={cartQtyByDish}
+                          cartBusy={cartBusy}
+                          onAddDish={(d) => void addDish(d)}
+                          onUpdateQty={(id, q) => void updateCartQty(id, q)}
+                          onExploreRestaurantInChat={(restName) =>
+                            sendMessageText(`Show me the best dishes from ${restName}.`)
+                          }
+                        />
+                      )}
+
+                      {/* Live Order Tracker when an order is placed */}
+                      {placedOrderId && (
+                        <div className="space-y-2.5 pt-1 max-w-xl">
+                          <LiveOrderTracker
+                            orderId={placedOrderId}
+                            token={activeToken}
+                            onOrderChanged={() => void refreshCartAndOrders()}
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            <Link
+                              href={`/orders/${encodeURIComponent(placedOrderId)}/track`}
+                              className="inline-flex items-center gap-1 rounded-full bg-[#F36B43] hover:bg-[#E25B34] text-white px-3.5 py-1.5 text-xs font-semibold transition-colors"
+                            >
+                              Track Order Live <ArrowRight className="w-3.5 h-3.5" />
+                            </Link>
+                            <Link
+                              href={`/orders/${encodeURIComponent(placedOrderId)}`}
+                              className="inline-flex items-center gap-1 rounded-full bg-white border border-[#E5D9CC] hover:border-[#111111] text-[#252525] px-3.5 py-1.5 text-xs font-semibold transition-colors"
+                            >
+                              View Order Details
+                            </Link>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Contextual Quick Action Chips (only on latest completed Genie message) */}
+                      {isLatestAssistant && !isStreaming && (
+                        <ContextualActions
+                          invocations={invocations}
+                          userDiet={activeProfile.diet}
+                          cartItemCount={cartItemCount}
+                          disabled={isStreaming || cartBusy}
+                          onSendPrompt={sendMessageText}
+                          onOpenCart={handleOpenCartFromChat}
+                          onUndoAdd={handleUndoAdd}
+                        />
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {chatError && (
+                <div className="rounded-2xl bg-red-50 border border-red-200 px-4 py-3 text-xs text-red-800 flex flex-wrap items-center justify-between gap-3">
+                  <span className="flex-1 min-w-[200px]">{formatChatError(chatError.message)}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={() => void reload()}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#F36B43] hover:bg-[#E25B34] text-white px-3 py-1 font-semibold transition-colors disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Retry
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 6. Fixed Bottom Chat Composer */}
+        <div className="shrink-0 border-t border-[#EFE3D7] bg-[#FFF8F1] px-4 sm:px-6 pt-3 pb-3 sm:pb-4">
+          <form onSubmit={handleSubmit} className="max-w-3xl mx-auto">
+            <div className="flex items-end gap-2 rounded-2xl border border-[#E5D8CA] bg-white px-3.5 py-2 shadow-[0_6px_20px_rgba(37,37,37,0.05)] focus-within:border-[#F36B43] focus-within:ring-2 focus-within:ring-[#F36B43]/15 transition-all">
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={input}
+                onChange={handleInputChange}
+                onKeyDown={handleComposerKeyDown}
+                disabled={isStreaming}
+                placeholder="Tell Genie what you're craving..."
+                aria-label="Tell Genie what you're craving"
+                className="flex-1 resize-none bg-transparent py-1.5 text-sm text-[#111111] placeholder:text-[#8C847C] focus:outline-none disabled:opacity-60 max-h-[120px] leading-relaxed"
+              />
+              <button
+                type="submit"
+                disabled={isStreaming || !input.trim()}
+                aria-label={isStreaming ? 'Genie is responding' : 'Send message'}
+                className="w-9 h-9 rounded-xl bg-[#F36B43] hover:bg-[#E25B34] active:scale-95 disabled:opacity-45 disabled:hover:bg-[#F36B43] text-white flex items-center justify-center shrink-0 shadow-xs transition-all"
+              >
+                {isStreaming ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ArrowUp className="w-4 h-4 stroke-[2.5]" />
+                )}
+              </button>
+            </div>
+            <p className="hidden sm:block text-[11px] text-[#9A9188] text-center mt-1.5">
+              Press <kbd className="font-sans font-semibold text-[#6B6560]">Enter</kbd> to send ·{' '}
+              <kbd className="font-sans font-semibold text-[#6B6560]">Shift + Enter</kbd> for a new
+              line
+            </p>
+          </form>
+        </div>
+      </div>
+
+      {/* 7. Collapsible Live Cart Sidebar (Desktop) & Slide-Over Drawer (Mobile/Tablet) */}
+      <CartSidebar
+        token={activeToken}
+        cartData={cartData}
+        orders={orders}
+        busy={cartBusy}
+        onUpdateQty={(id, q) => void updateCartQty(id, q)}
+        onClearCart={() => void clearCart()}
+        onRefreshOrders={() => void refreshCartAndOrders()}
+        desktopOpen={desktopCartOpen}
+        onCollapseDesktop={() => setDesktopCartOpen(false)}
+        mobileOpen={mobileCartOpen}
+        onCloseMobile={() => setMobileCartOpen(false)}
+      />
+    </div>
+  );
+}
+
+export default function GeniePage() {
+  return (
+    <ProtectedRoute>
+      <Suspense fallback={<div className="p-8 text-sm text-[#858585]">Opening Genie...</div>}>
+        <GenieChatWorkspace />
+      </Suspense>
+    </ProtectedRoute>
+  );
+}

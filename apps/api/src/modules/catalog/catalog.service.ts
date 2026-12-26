@@ -134,12 +134,6 @@ export class CatalogService {
       dishesByRestaurant.set(dish.restaurantId, bucket);
     }
 
-    const hasDishConstraint =
-      input.max_price !== undefined ||
-      input.min_spice_level !== undefined ||
-      input.max_spice_level !== undefined ||
-      input.max_eta_minutes !== undefined;
-
     const results: SearchRestaurantsOutput['restaurants'] = [];
 
     for (const restaurant of filteredRestaurants) {
@@ -185,19 +179,15 @@ export class CatalogService {
         return true;
       });
 
-      if (queryTokens.length > 0 && !restaurantMatchesQuery && safeMatchingDishes.length === 0) {
-        continue;
-      }
-      if (hasDishConstraint && safeMatchingDishes.length === 0) {
+      // Never return restaurants that have zero safe/compatible dishes for the user's diet,
+      // allergens, or active filters (e.g., hiding non-Jain kitchens for Jain profiles).
+      if (safeMatchingDishes.length === 0) {
         continue;
       }
 
-      const estimatedDeliveryMinutes =
-        safeMatchingDishes.length > 0
-          ? Math.min(...safeMatchingDishes.map((d) => d.prepMinutes + travelMinutes))
-          : restaurantDishes.length > 0
-            ? Math.min(...restaurantDishes.map((d) => d.prepMinutes + travelMinutes))
-            : 15 + travelMinutes;
+      const estimatedDeliveryMinutes = Math.min(
+        ...safeMatchingDishes.map((d) => d.prepMinutes + travelMinutes),
+      );
 
       if (
         input.max_eta_minutes !== undefined &&
@@ -378,11 +368,27 @@ export class CatalogService {
         ? await this.db.select().from(dishes).where(inArray(dishes.restaurantId, restIds))
         : [];
 
-    const restCuisineById = new Map<string, string>();
+    const safeCountByRestaurant = new Map<string, number>();
+    for (const d of dishRows) {
+      const safety = evaluateDishSafety(profile, {
+        name: d.name,
+        vegType: d.vegType as VegType,
+        jainFriendly: d.jainFriendly,
+        allergens: d.allergens,
+      });
+      if (!safety.safe) continue;
+      safeCountByRestaurant.set(
+        d.restaurantId,
+        (safeCountByRestaurant.get(d.restaurantId) ?? 0) + 1,
+      );
+    }
+
     const map = new Map<string, CuisineSummary>();
 
     for (const r of restRows) {
-      restCuisineById.set(r.id, r.cuisine);
+      const safeDishCount = safeCountByRestaurant.get(r.id) ?? 0;
+      if (safeDishCount === 0) continue;
+
       const entry = map.get(r.cuisine) ?? {
         cuisine: r.cuisine,
         restaurant_count: 0,
@@ -391,21 +397,8 @@ export class CatalogService {
       };
       entry.restaurant_count += 1;
       if (r.isOpen) entry.open_restaurant_count += 1;
+      entry.safe_dish_count += safeDishCount;
       map.set(r.cuisine, entry);
-    }
-
-    for (const d of dishRows) {
-      const cuisine = restCuisineById.get(d.restaurantId);
-      if (!cuisine) continue;
-      const safety = evaluateDishSafety(profile, {
-        name: d.name,
-        vegType: d.vegType as VegType,
-        jainFriendly: d.jainFriendly,
-        allergens: d.allergens,
-      });
-      if (!safety.safe) continue;
-      const entry = map.get(cuisine);
-      if (entry) entry.safe_dish_count += 1;
     }
 
     const cuisines = [...map.values()].sort(

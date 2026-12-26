@@ -1,6 +1,6 @@
 'use client';
 
-import { CITIES, type UserProfile } from '@twiggy/shared';
+import { CITIES } from '@twiggy/shared';
 import {
   Compass,
   Heart,
@@ -12,111 +12,108 @@ import {
   Sparkles,
   User,
 } from 'lucide-react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import type { ReactNode } from 'react';
+import { useApp } from '@/context/AppContext';
 import { TwiggyLogoMark } from './TwiggyLogo';
 
-export type AppView =
-  | 'home'
-  | 'explore'
-  | 'restaurant'
-  | 'genie'
-  | 'orders'
-  | 'favourites'
-  | 'cart'
-  | 'profile';
+const PRIMARY_NAV = [
+  { href: '/', label: 'Home', match: (p: string) => p === '/' },
+  {
+    href: '/explore',
+    label: 'Explore',
+    match: (p: string) => p.startsWith('/explore') || p.startsWith('/restaurants'),
+  },
+  { href: '/genie', label: 'Ask Genie', match: (p: string) => p.startsWith('/genie') },
+  { href: '/orders', label: 'My Orders', match: (p: string) => p.startsWith('/orders') },
+  { href: '/favourites', label: 'Favourites', match: (p: string) => p.startsWith('/favourites') },
+] as const;
 
-interface TopNavProps {
-  activeView: AppView;
-  isAuthenticated: boolean;
-  profile: UserProfile;
-  cartItemCount: number;
-  activeOrderCount: number;
-  onNavigate: (view: AppView) => void;
-  onChangeCity: (city: string) => void;
-  onOpenAuth: () => void;
-  onLogout: () => void;
-}
+export function TopNav() {
+  const pathname = usePathname() || '/';
+  const {
+    isAuthenticated,
+    effectiveProfile,
+    cartData,
+    activeOrderCount,
+    changeCity,
+    handleLogout,
+  } = useApp();
 
-const NAV_ITEMS: ReadonlyArray<{ id: AppView; label: string }> = [
-  { id: 'home', label: 'Home' },
-  { id: 'explore', label: 'Explore' },
-  { id: 'genie', label: 'Ask Genie' },
-  { id: 'orders', label: 'My Orders' },
-  { id: 'favourites', label: 'Favourites' },
-];
+  const cartItemCount = cartData?.cart.item_count ?? 0;
+  const isCartRoute = pathname.startsWith('/cart') || pathname.startsWith('/checkout');
+  const isProfileRoute = pathname.startsWith('/profile');
 
-export function TopNav({
-  activeView,
-  isAuthenticated,
-  profile,
-  cartItemCount,
-  activeOrderCount,
-  onNavigate,
-  onChangeCity,
-  onOpenAuth,
-  onLogout,
-}: TopNavProps) {
   return (
     <>
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E9E2DA]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-40 bg-[#FFF8F1]/95 backdrop-blur-md border-b border-[#EFE3D7]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           {/* Brand Logo */}
-          <button
-            type="button"
-            onClick={() => onNavigate('home')}
+          <Link
+            href="/"
             className="flex items-center gap-2.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F36B43] rounded-xl"
           >
-            <TwiggyLogoMark className="w-9 h-9 rounded-xl shadow-xs shrink-0" />
-            <div className="text-left leading-tight">
-              <span className="font-display font-bold text-base sm:text-lg tracking-tight text-[#252525] block">
-                Twiggy Genie
-              </span>
-              <span className="hidden sm:block text-[10px] font-medium text-[#858585]">
-                {isAuthenticated
-                  ? `${profile.diet.toUpperCase()} · Budget ₹${profile.budget}`
-                  : 'AI Food Discovery & Ordering'}
-              </span>
-            </div>
-          </button>
+            <TwiggyLogoMark className="w-11 h-11 shrink-0" />
+            <span className="font-display font-bold text-base sm:text-[17px] tracking-tight text-[#111111]">
+              Twiggy Genie
+            </span>
+          </Link>
 
-          {/* Center Consumer Navigation Links */}
-          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-1 lg:gap-2">
-            {NAV_ITEMS.map((item) => {
-              const isActive =
-                activeView === item.id ||
-                (item.id === 'explore' && activeView === 'restaurant');
+          {/* Center Navigation Links — Clean Underline Style */}
+          <nav
+            aria-label="Primary navigation"
+            className="hidden lg:flex items-center gap-5 xl:gap-8 h-full"
+          >
+            {PRIMARY_NAV.map((item) => {
+              const isActive = item.match(pathname);
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onNavigate(item.id)}
-                  className={`relative px-3.5 py-2 rounded-full text-sm font-medium transition-colors flex items-center gap-1.5 ${
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`group relative h-full inline-flex items-center gap-1.5 px-1 text-sm whitespace-nowrap transition-colors ${
                     isActive
-                      ? 'bg-[#FFF0EB] text-[#F36B43] font-semibold'
-                      : 'text-[#55514D] hover:text-[#252525] hover:bg-[#FFF8F1]'
+                      ? 'text-[#111111] font-semibold'
+                      : 'text-[#78716C] hover:text-[#111111] font-medium'
                   }`}
                 >
-                  {item.id === 'genie' && (
-                    <Sparkles className="w-3.5 h-3.5 text-[#F36B43]" aria-hidden="true" />
+                  {item.href === '/genie' && (
+                    <Sparkles
+                      className={`w-3.5 h-3.5 transition-colors ${
+                        isActive ? 'text-[#F36B43]' : 'text-[#F36B43]/75 group-hover:text-[#F36B43]'
+                      }`}
+                      aria-hidden="true"
+                    />
                   )}
-                  {item.label}
-                  {item.id === 'orders' && activeOrderCount > 0 && (
+                  <span>{item.label}</span>
+                  {item.href === '/orders' && activeOrderCount > 0 && (
                     <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-[#26845B] text-white text-[10px] font-bold leading-none">
                       {activeOrderCount}
                     </span>
                   )}
-                </button>
+                  {/* Crisp bottom underline indicator */}
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full transition-all duration-200 ${
+                      isActive
+                        ? 'bg-[#F36B43] opacity-100 scale-x-100'
+                        : 'bg-[#F36B43]/45 opacity-0 scale-x-0 group-hover:opacity-100 group-hover:scale-x-100'
+                    }`}
+                  />
+                </Link>
               );
             })}
           </nav>
 
-          {/* Right Utility Controls: Location Selector, Cart, Profile, Logout */}
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1 rounded-full border border-[#E9E2DA] bg-[#FFF8F1] px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#252525]">
+          {/* Right Controls: City Selector, Cart, Profile / Auth CTA */}
+          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
+            <div className="flex items-center gap-1 rounded-full px-1.5 sm:px-2.5 py-1.5 text-xs font-medium text-[#57534E] hover:bg-[#F4E9DC]/70 transition-colors">
               <MapPin className="w-3.5 h-3.5 text-[#F36B43] shrink-0" aria-hidden="true" />
               <select
                 aria-label="Select city"
-                value={profile.city}
-                onChange={(e) => onChangeCity(e.target.value)}
+                value={effectiveProfile.city}
+                onChange={(e) => void changeCity(e.target.value)}
                 className="bg-transparent font-semibold text-[#252525] focus:outline-none cursor-pointer"
               >
                 {CITIES.map((city) => (
@@ -127,97 +124,122 @@ export function TopNav({
               </select>
             </div>
 
-            <button
-              type="button"
-              onClick={() => onNavigate('cart')}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 sm:px-3.5 py-1.5 text-xs font-semibold transition-colors border ${
-                activeView === 'cart'
-                  ? 'bg-[#F36B43] border-[#F36B43] text-white'
-                  : 'bg-white border-[#E9E2DA] text-[#252525] hover:border-[#F36B43]'
+            <Link
+              href="/favourites"
+              aria-label="Favourites"
+              title="Favourites"
+              className={`lg:hidden inline-flex items-center justify-center p-2 rounded-full border transition-colors ${
+                pathname.startsWith('/favourites')
+                  ? 'bg-[#FFEFE6] border-[#F36B43] text-[#F36B43]'
+                  : 'bg-[#FFF8F1] border-[#E9E2DA] text-[#6B6560] hover:border-[#F36B43] hover:text-[#F36B43]'
+              }`}
+            >
+              <Heart className="w-3.5 h-3.5" aria-hidden="true" />
+            </Link>
+
+            <Link
+              href="/cart"
+              aria-current={isCartRoute ? 'page' : undefined}
+              className={`relative inline-flex items-center gap-1.5 rounded-full px-2 sm:px-3 py-1.5 text-xs font-semibold transition-colors ${
+                isCartRoute
+                  ? 'bg-[#FFEFE6] text-[#F36B43]'
+                  : 'text-[#252525] hover:bg-[#F4E9DC]/70'
               }`}
             >
               <ShoppingBag className="w-3.5 h-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">Cart</span>
               <span
                 className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
-                  activeView === 'cart'
-                    ? 'bg-white text-[#F36B43]'
-                    : cartItemCount > 0
-                      ? 'bg-[#F36B43] text-white'
-                      : 'bg-[#F3ECE4] text-[#6B6560]'
+                  cartItemCount > 0
+                    ? 'bg-[#F36B43] text-white'
+                    : 'bg-[#EFE3D7] text-[#6B6560]'
                 }`}
               >
                 {cartItemCount}
               </span>
-            </button>
+            </Link>
 
             {isAuthenticated ? (
               <>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('profile')}
-                  className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold border transition-colors ${
-                    activeView === 'profile'
-                      ? 'bg-[#252525] border-[#252525] text-white'
-                      : 'bg-white border-[#E9E2DA] text-[#252525] hover:border-[#252525]'
+                <Link
+                  href="/profile"
+                  aria-current={isProfileRoute ? 'page' : undefined}
+                  className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition-colors ${
+                    isProfileRoute
+                      ? 'bg-[#F36B43] text-white shadow-xs'
+                      : 'bg-[#252525] hover:bg-[#F36B43] text-white shadow-xs'
                   }`}
                 >
                   <User className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Profile</span>
-                </button>
+                </Link>
 
                 <button
                   type="button"
-                  onClick={onLogout}
+                  onClick={() => handleLogout(false)}
                   title="Sign out"
                   aria-label="Sign out"
-                  className="hidden sm:inline-flex p-2 rounded-full border border-[#E9E2DA] bg-white hover:bg-[#FFF8F1] text-[#6B6560] hover:text-[#252525] transition-colors"
+                  className="hidden sm:inline-flex p-2 rounded-full text-[#78716C] hover:text-[#111111] hover:bg-[#F4E9DC]/70 transition-colors"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                onClick={onOpenAuth}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#F36B43] hover:bg-[#E25B34] text-white px-3.5 sm:px-4 py-1.5 text-xs font-semibold shadow-xs transition-colors"
+              <Link
+                href="/login"
+                className="inline-flex items-center rounded-full bg-[#F36B43] hover:bg-[#E25B34] text-white px-4 sm:px-5 py-2 text-xs font-semibold shadow-xs transition-colors"
               >
                 Sign in
-              </button>
+              </Link>
             )}
           </div>
         </div>
       </header>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile & Tablet Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E9E2DA] px-2 py-1.5"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#FFF8F1]/95 backdrop-blur-md border-t border-[#EFE3D7] px-2"
       >
         <div className="grid grid-cols-5 gap-1">
-          {(
-            [
-              { id: 'home', label: 'Home', icon: Home },
-              { id: 'explore', label: 'Explore', icon: Compass },
-              { id: 'genie', label: 'Genie', icon: Sparkles },
-              { id: 'orders', label: 'Orders', icon: Package },
-              { id: 'profile', label: 'Profile', icon: User },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => {
-            const active =
-              activeView === id || (id === 'explore' && activeView === 'restaurant');
+          {[
+            { href: '/', label: 'Home', icon: Home, match: (p: string) => p === '/' },
+            {
+              href: '/explore',
+              label: 'Explore',
+              icon: Compass,
+              match: (p: string) => p.startsWith('/explore') || p.startsWith('/restaurants'),
+            },
+            { href: '/genie', label: 'Genie', icon: Sparkles, match: (p: string) => p.startsWith('/genie') },
+            { href: '/orders', label: 'Orders', icon: Package, match: (p: string) => p.startsWith('/orders') },
+            {
+              href: isAuthenticated ? '/profile' : '/login',
+              label: isAuthenticated ? 'Profile' : 'Sign in',
+              icon: User,
+              match: (p: string) => p.startsWith('/profile') || p.startsWith('/login'),
+            },
+          ].map(({ href, label, icon: Icon, match }) => {
+            const active = match(pathname);
             return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => onNavigate(id)}
-                className={`flex flex-col items-center justify-center py-1 rounded-xl text-[10px] font-semibold transition-colors ${
-                  active ? 'text-[#F36B43] bg-[#FFF0EB]' : 'text-[#6B6560]'
+              <Link
+                key={href}
+                href={href}
+                className={`relative flex flex-col items-center justify-center py-2 text-[10px] font-semibold transition-colors ${
+                  active ? 'text-[#111111]' : 'text-[#78716C]'
                 }`}
               >
-                <Icon className="w-4 h-4 mb-0.5" aria-hidden="true" />
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-0 inset-x-3 h-[2px] rounded-full transition-opacity ${
+                    active ? 'bg-[#F36B43] opacity-100' : 'opacity-0'
+                  }`}
+                />
+                <Icon
+                  className={`w-4 h-4 mb-0.5 ${active ? 'text-[#F36B43]' : ''}`}
+                  aria-hidden="true"
+                />
                 {label}
-              </button>
+              </Link>
             );
           })}
         </div>
@@ -226,22 +248,36 @@ export function TopNav({
   );
 }
 
-export function MobileFavouritesBar({
-  favouriteCount,
-  onOpenFavourites,
-}: {
-  favouriteCount: number;
-  onOpenFavourites: () => void;
-}) {
+/**
+ * Shared layout shell that automatically hides TopNav on full-bleed Auth routes
+ * (`/login`, `/signup`) and on the guest `/` landing page (which renders its own
+ * transparent integrated header inside `LandingHero`).
+ */
+export function AppShell({ children }: { children: ReactNode }) {
+  const pathname = usePathname() || '/';
+  const { isAuthenticated, bootstrapping } = useApp();
+
+  const isAuthRoute = pathname === '/login' || pathname === '/signup';
+  const isGuestHome = pathname === '/' && !isAuthenticated && !bootstrapping;
+  const hideTopNav = isAuthRoute || isGuestHome;
+
+  return (
+    <div className="min-h-screen bg-[#FFF8F1] text-[#252525]">
+      {!hideTopNav && <TopNav />}
+      {children}
+    </div>
+  );
+}
+
+export function MobileFavouritesLink({ favouriteCount }: { favouriteCount: number }) {
   if (favouriteCount === 0) return null;
   return (
-    <button
-      type="button"
-      onClick={onOpenFavourites}
+    <Link
+      href="/favourites"
       className="md:hidden inline-flex items-center gap-1.5 rounded-full bg-white border border-[#E9E2DA] px-3 py-1.5 text-xs font-semibold text-[#252525]"
     >
       <Heart className="w-3.5 h-3.5 fill-[#F36B43] text-[#F36B43]" />
       Favourites ({favouriteCount})
-    </button>
+    </Link>
   );
 }

@@ -450,10 +450,34 @@ describe('Phase 2: Commerce API, ETA, Cart, Orders & Simulator', () => {
       .query({ city: 'Bengaluru' });
     expect(cuisinesRes.status).toBe(200);
     expect(cuisinesRes.body.city).toBe('Bengaluru');
-    const totalRestaurants = (
-      cuisinesRes.body.cuisines as Array<{ restaurant_count: number }>
+    const jainCuisines = cuisinesRes.body.cuisines as Array<{
+      restaurant_count: number;
+      safe_dish_count: number;
+    }>;
+    const totalJainRestaurants = jainCuisines.reduce((sum, c) => sum + c.restaurant_count, 0);
+    expect(totalJainRestaurants).toBeGreaterThan(0);
+    expect(totalJainRestaurants).toBeLessThan(20);
+    for (const c of jainCuisines) {
+      expect(c.restaurant_count).toBeGreaterThan(0);
+      expect(c.safe_dish_count).toBeGreaterThan(0);
+    }
+
+    // For a non-veg user with no allergens, all 20 Bengaluru restaurants are counted
+    const nonvegToken = await createUserToken({
+      diet: 'nonveg',
+      allergens: [],
+      city: 'Bengaluru',
+      budget: 500,
+    });
+    const allCuisinesRes = await request(app)
+      .get('/api/cuisines')
+      .set('Authorization', `Bearer ${nonvegToken}`)
+      .query({ city: 'Bengaluru' });
+    expect(allCuisinesRes.status).toBe(200);
+    const totalAllRestaurants = (
+      allCuisinesRes.body.cuisines as Array<{ restaurant_count: number }>
     ).reduce((sum, c) => sum + c.restaurant_count, 0);
-    expect(totalRestaurants).toBe(20);
+    expect(totalAllRestaurants).toBe(20);
 
     const dishesRes = await request(app)
       .get('/api/dishes')

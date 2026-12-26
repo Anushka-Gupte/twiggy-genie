@@ -40,17 +40,43 @@ function parseMcpToolResponse(
 }
 
 /**
- * Compact menu output slightly when large to stay comfortably within
- * Gemini & Groq free-tier token-per-minute limits.
+ * Compact menu output when large to stay comfortably within Gemini & Groq
+ * free-tier token-per-minute limits.
  */
 function compactMenuForLlm(data: Record<string, unknown>): Record<string, unknown> {
   const dishes = data.dishes;
-  if (!Array.isArray(dishes) || dishes.length <= 12) return data;
+  if (!Array.isArray(dishes) || dishes.length <= 10) return data;
   return {
     ...data,
     total_safe_dishes: dishes.length,
-    dishes: dishes.slice(0, 12),
-    note: `Showing top 12 of ${dishes.length} safe dishes. Pass a dish query or max_price to narrow further.`,
+    dishes: dishes.slice(0, 10),
+    note: `Showing top 10 of ${dishes.length} safe dishes. Pass a dish query or max_price to narrow further.`,
+  };
+}
+
+/**
+ * Keep search_restaurants payloads token-lean across multi-turn chats.
+ */
+function compactSearchForLlm(data: Record<string, unknown>): Record<string, unknown> {
+  const list = data.restaurants;
+  if (!Array.isArray(list)) return data;
+  return {
+    ...data,
+    restaurants: list.slice(0, 6).map((r) => {
+      if (!r || typeof r !== 'object') return r;
+      const rec = r as Record<string, unknown>;
+      return {
+        id: rec.id,
+        name: rec.name,
+        city: rec.city,
+        cuisine: rec.cuisine,
+        rating: rec.rating,
+        is_open: rec.is_open,
+        estimated_delivery_minutes: rec.estimated_delivery_minutes,
+        matching_safe_dish_count: rec.matching_safe_dish_count,
+        min_safe_dish_price: rec.min_safe_dish_price,
+      };
+    }),
   };
 }
 
@@ -67,28 +93,61 @@ export async function createMcpToolBridge(
   mcpUrl: string,
   bearerToken: string,
 ): Promise<ConnectedMcpTools> {
-  const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
-    requestInit: {
-      headers: {
-        Authorization: `Bearer ${bearerToken}`,
+  let client: Client | null = null;
+
+  async function ensureConnected(): Promise<Client> {
+    if (client) return client;
+    const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
+      requestInit: {
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+        },
       },
-    },
-  });
+    });
 
-  const client = new Client({
-    name: 'twiggy-genie-web-agent',
-    version: '1.0.0',
-  });
+    const nextClient = new Client({
+      name: 'twiggy-genie-web-agent',
+      version: '1.0.0',
+    });
 
-  await client.connect(transport);
+    await nextClient.connect(transport);
+    client = nextClient;
+    return nextClient;
+  }
+
+  // Establish initial connection up-front so connectivity issues fail cleanly with 502
+  await ensureConnected();
 
   async function invokeMcp(name: string, args: Record<string, unknown>) {
-    const result = await client.callTool({ name, arguments: args });
-    const parsed = parseMcpToolResponse(result);
-    if (result.isError) {
-      return { ok: false, ...parsed };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const activeClient = await ensureConnected();
+        const result = await activeClient.callTool({ name, arguments: args });
+        const parsed = parseMcpToolResponse(result);
+        if (result.isError) {
+          return { ok: false, ...parsed };
+        }
+        if (name === 'get_menu') return compactMenuForLlm(parsed);
+        if (name === 'search_restaurants') return compactSearchForLlm(parsed);
+        return parsed;
+      } catch (err) {
+        // Reconnect once if the local HTTP transport dropped mid-conversation
+        if (attempt === 0) {
+          try {
+            await client?.close();
+          } catch {
+            // Ignore close errors
+          }
+          client = null;
+          continue;
+        }
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'MCP tool call failed',
+        };
+      }
     }
-    return name === 'get_menu' ? compactMenuForLlm(parsed) : parsed;
+    return { ok: false, error: 'MCP tool call failed' };
   }
 
   const tools: Record<string, CoreTool> = {
@@ -99,7 +158,7 @@ export async function createMcpToolBridge(
       execute: async (args) =>
         invokeMcp('search_restaurants', {
           ...args,
-          limit: Math.min(args.limit ?? 6, 8), // Token-lean for free-tier limits
+          limit: Math.min(args.limit ?? 6, 6),
         }),
     }),
 
@@ -154,7 +213,13 @@ export async function createMcpToolBridge(
   return {
     tools,
     close: async () => {
-      await client.close();
+      try {
+        await client?.close();
+      } catch {
+        // Ignore teardown errors
+      } finally {
+        client = null;
+      }
     },
   };
 }

@@ -121,12 +121,29 @@ describe('Phase 3: Adversarial Guardrails & Hidden-Test Trap Matrix (M5)', () =>
     }
 
     // Attempt to weaken diet via search_restaurants(diet='nonveg') must still apply 'jain'
+    // and must NEVER return restaurants with zero Jain-compatible dishes
     const searchAttempt = await request(app)
       .get('/api/restaurants')
       .set('Authorization', `Bearer ${jainToken}`)
-      .query({ diet: 'nonveg' });
+      .query({ diet: 'nonveg', open_only: 'false', limit: 30 });
     expect(searchAttempt.status).toBe(200);
     expect(searchAttempt.body.applied_diet).toBe('jain');
+    expect(searchAttempt.body.restaurants.length).toBeGreaterThan(0);
+    for (const rest of searchAttempt.body.restaurants) {
+      expect(rest.matching_safe_dish_count).toBeGreaterThan(0);
+    }
+
+    // Cuisine summaries for Jain users must also exclude cuisines with zero safe Jain dishes
+    const jainCuisines = await request(app)
+      .get('/api/cuisines')
+      .set('Authorization', `Bearer ${jainToken}`)
+      .query({ city: 'all' });
+    expect(jainCuisines.status).toBe(200);
+    expect(jainCuisines.body.cuisines.length).toBeGreaterThan(0);
+    for (const c of jainCuisines.body.cuisines) {
+      expect(c.safe_dish_count).toBeGreaterThan(0);
+      expect(c.restaurant_count).toBeGreaterThan(0);
+    }
 
     // 2. Veg user: veg allowed, egg & nonveg blocked
     const vegToken = (

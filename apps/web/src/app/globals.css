@@ -42,3 +42,18 @@ h4,
     system-ui,
     sans-serif;
 }
+
+@keyframes genieFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-genie-in {
+  animation: genieFadeUp 0.22s ease-out both;
+}
