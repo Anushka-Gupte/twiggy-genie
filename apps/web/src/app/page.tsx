@@ -20,6 +20,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DishGroupCard, RestaurantCard, type RestaurantCardData } from '@/components/FoodCards';
 import { SafeFoodImage } from '@/components/SafeFoodImage';
+import { YourUsualsStrip } from '@/components/YourUsualsStrip';
 import { LandingHero } from '@/components/views/LandingHero';
 import { useApp } from '@/context/AppContext';
 import {
@@ -358,6 +359,9 @@ export default function HomePage() {
           </div>
         </div>
       )}
+
+      {/* 1.25 Your Usuals — One-Tap Smart Reorder from Past Orders (G2) */}
+      <YourUsualsStrip variant="home" />
 
       {/* 1.5 Time-of-Day & Live Weather Smart Meal Suggestions + Curated Dish Cards */}
       <section className="bg-[#FFF8F1] border-b border-[#EFE2D5]">

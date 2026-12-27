@@ -61,6 +61,22 @@ export function createOrderRouter(orderService: OrderService, simulator: OrderSi
   });
 
   /**
+   * Smart one-tap reorder (G2): re-validates restaurant open status, live prices,
+   * and current diet/allergen profile before adding safe items to cart.
+   */
+  router.post('/orders/:id/reorder', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      if (!req.auth) throw new AppError(401, 'UNAUTHENTICATED', 'Authentication required.');
+      const result = await orderService.smartReorder(req.auth.profile, String(req.params.id), {
+        replace_cart: Boolean(req.body?.replace_cart),
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
    * Live Server-Sent Events stream for real-time order tracking (G3).
    */
   router.get('/orders/:id/stream', async (req: AuthenticatedRequest, res, next) => {

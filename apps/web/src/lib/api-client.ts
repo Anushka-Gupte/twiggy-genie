@@ -386,6 +386,32 @@ export async function cancelUserOrder(
   });
 }
 
+export interface SmartReorderOutput {
+  added_items: Array<{ dish_id: string; dish_name: string; quantity: number; unit_price: number }>;
+  skipped_items: Array<{ dish_id: string; dish_name: string; reason: string }>;
+  price_changes: Array<{
+    dish_id: string;
+    dish_name: string;
+    old_price: number;
+    current_price: number;
+  }>;
+  cart: ViewCartOutput['cart'];
+  warnings: string[];
+  message: string;
+}
+
+export async function smartReorderOrder(
+  token: string,
+  orderId: string,
+  replaceCart = false,
+): Promise<SmartReorderOutput> {
+  return apiFetch<SmartReorderOutput>(`/api/orders/${encodeURIComponent(orderId)}/reorder`, {
+    method: 'POST',
+    token,
+    body: JSON.stringify({ replace_cart: replaceCart }),
+  });
+}
+
 export function getOrderStreamUrl(orderId: string, token: string): string {
   return `${PUBLIC_API_URL}/api/orders/${encodeURIComponent(orderId)}/stream?token=${encodeURIComponent(token)}`;
 }

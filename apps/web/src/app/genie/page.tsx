@@ -47,6 +47,7 @@ import { LiveOrderTracker } from '@/components/LiveOrderTracker';
 import { ProtectedRoute } from '@/components/NavigationChrome';
 import { ToolCallTrace } from '@/components/ToolCallTrace';
 import { TwiggyLogoMark } from '@/components/TwiggyLogo';
+import { YourUsualsStrip } from '@/components/YourUsualsStrip';
 import { useApp } from '@/context/AppContext';
 import {
   createChatSession,
@@ -773,6 +774,9 @@ function GenieChatWorkspace() {
                     Hinglish: Kuch chatpata under ₹300
                   </button>
                 </div>
+
+                {/* G2 Preference Memory: Your Usuals One-Tap Smart Reorder */}
+                <YourUsualsStrip variant="genie" onAskGenieUsual={sendMessageText} />
               </div>
             </div>
           ) : (

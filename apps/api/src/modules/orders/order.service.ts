@@ -21,16 +21,19 @@ import type { AppDatabase } from '../../db/client.js';
 import {
   cartItems,
   carts,
+  dishes,
   orderConfirmations,
   orderEvents,
   orderItems,
   orders,
+  restaurants,
 } from '../../db/schema.js';
 import type { GuardrailAuditLog } from '../../guardrails/audit.js';
 import {
   assertDishAllowedForUser,
   assertRestaurantOpen,
   assertSafeDeliveryAddress,
+  evaluateDishSafety,
 } from '../../guardrails/policy.js';
 import { AppError } from '../../middleware/error-handler.js';
 import type { OrderSimulator } from '../../simulator/order-simulator.js';
@@ -409,6 +412,183 @@ export class OrderService {
       status: 'CANCELLED',
       cancelled: true,
       message: `Order ${existing.id} has been cancelled.`,
+    };
+  }
+
+  /**
+   * Smart one-tap reorder from a past order (G2):
+   * Re-checks live restaurant open status, live dish prices, and the user's CURRENT
+   * diet & allergen profile in code before adding any item to cart.
+   */
+  async smartReorder(
+    profile: UserProfile,
+    orderId: string,
+    options: { replace_cart?: boolean } = {},
+  ): Promise<{
+    added_items: Array<{ dish_id: string; dish_name: string; quantity: number; unit_price: number }>;
+    skipped_items: Array<{ dish_id: string; dish_name: string; reason: string }>;
+    price_changes: Array<{
+      dish_id: string;
+      dish_name: string;
+      old_price: number;
+      current_price: number;
+    }>;
+    cart: Awaited<ReturnType<CartService['getCartSnapshot']>>['view'];
+    warnings: string[];
+    message: string;
+  }> {
+    const pastOrder = await this.getOrderViewForUser(profile.user_id, orderId);
+
+    const [restaurant] = await this.db
+      .select()
+      .from(restaurants)
+      .where(eq(restaurants.id, pastOrder.restaurant_id))
+      .limit(1);
+
+    if (!restaurant) {
+      throw new AppError(
+        404,
+        'RESTAURANT_NOT_FOUND',
+        `Restaurant "${pastOrder.restaurant_name}" is no longer available.`,
+      );
+    }
+
+    assertRestaurantOpen(restaurant, profile.user_id, this.guardrailAudit);
+
+    const safeToAdd: Array<{
+      dishId: string;
+      dishName: string;
+      quantity: number;
+      currentPrice: number;
+    }> = [];
+    const skippedItems: Array<{ dish_id: string; dish_name: string; reason: string }> = [];
+    const priceChanges: Array<{
+      dish_id: string;
+      dish_name: string;
+      old_price: number;
+      current_price: number;
+    }> = [];
+
+    for (const item of pastOrder.items) {
+      const [liveDish] = await this.db
+        .select()
+        .from(dishes)
+        .where(eq(dishes.id, item.dish_id))
+        .limit(1);
+
+      if (!liveDish) {
+        skippedItems.push({
+          dish_id: item.dish_id,
+          dish_name: item.dish_name,
+          reason: 'Dish is no longer on the menu.',
+        });
+        continue;
+      }
+
+      const safety = evaluateDishSafety(profile, {
+        name: liveDish.name,
+        vegType: liveDish.vegType as VegType,
+        jainFriendly: liveDish.jainFriendly,
+        allergens: liveDish.allergens,
+      });
+
+      if (!safety.safe) {
+        skippedItems.push({
+          dish_id: liveDish.id,
+          dish_name: liveDish.name,
+          reason:
+            safety.notes[0] ?? 'Blocked by your updated dietary or allergen preferences.',
+        });
+        continue;
+      }
+
+      if (liveDish.price !== item.unit_price) {
+        priceChanges.push({
+          dish_id: liveDish.id,
+          dish_name: liveDish.name,
+          old_price: item.unit_price,
+          current_price: liveDish.price,
+        });
+      }
+
+      safeToAdd.push({
+        dishId: liveDish.id,
+        dishName: liveDish.name,
+        quantity: item.quantity,
+        currentPrice: liveDish.price,
+      });
+    }
+
+    if (safeToAdd.length === 0) {
+      const firstReason =
+        skippedItems[0]?.reason ?? 'None of the dishes match your current safety profile.';
+      throw new AppError(
+        422,
+        'NO_SAFE_ITEMS_TO_REORDER',
+        `Cannot reorder from ${restaurant.name}: ${firstReason}`,
+        { skipped_items: skippedItems },
+      );
+    }
+
+    // Check single-restaurant cart conflict before mutating anything
+    const existingCart = await this.cartService.getCartSnapshot(profile);
+    if (
+      existingCart.view.items.length > 0 &&
+      existingCart.view.restaurant_id &&
+      existingCart.view.restaurant_id !== restaurant.id &&
+      !options.replace_cart
+    ) {
+      throw new AppError(
+        409,
+        'DIFFERENT_RESTAURANT_IN_CART',
+        `Your cart currently has items from ${existingCart.view.restaurant_name ?? existingCart.view.restaurant_id}. Replace cart to reorder from "${restaurant.name}"?`,
+        {
+          current_restaurant_id: existingCart.view.restaurant_id,
+          current_restaurant_name: existingCart.view.restaurant_name,
+          requested_restaurant_id: restaurant.id,
+          requested_restaurant_name: restaurant.name,
+        },
+      );
+    }
+
+    let lastCartResult: Awaited<ReturnType<CartService['addToCart']>> | null = null;
+    for (let i = 0; i < safeToAdd.length; i++) {
+      const entry = safeToAdd[i]!;
+      lastCartResult = await this.cartService.addToCart(profile, {
+        dish_id: entry.dishId,
+        quantity: entry.quantity,
+        mode: 'increment',
+        replace_cart: i === 0 && Boolean(options.replace_cart),
+      });
+    }
+
+    const totalAddedQty = safeToAdd.reduce((sum, i) => sum + i.quantity, 0);
+    const parts: string[] = [
+      `Reordered ${totalAddedQty} ${totalAddedQty === 1 ? 'item' : 'items'} from ${restaurant.name}.`,
+    ];
+    if (skippedItems.length > 0) {
+      parts.push(
+        `Safely skipped ${skippedItems.length} ${skippedItems.length === 1 ? 'dish' : 'dishes'} due to your updated preferences.`,
+      );
+    }
+    if (priceChanges.length > 0) {
+      parts.push(
+        `Updated live ${priceChanges.length === 1 ? 'price' : 'prices'} applied.`,
+      );
+    }
+
+    return {
+      added_items: safeToAdd.map((i) => ({
+        dish_id: i.dishId,
+        dish_name: i.dishName,
+        quantity: i.quantity,
+        unit_price: i.currentPrice,
+      })),
+      skipped_items: skippedItems,
+      price_changes: priceChanges,
+      cart: lastCartResult!.cart,
+      warnings: lastCartResult!.warnings,
+      message: parts.join(' '),
     };
   }
 
