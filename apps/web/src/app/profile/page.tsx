@@ -8,6 +8,7 @@ import {
   LogOut,
   MapPin,
   Package,
+  PlugZap,
   Save,
   ShieldCheck,
   SlidersHorizontal,
@@ -333,8 +334,8 @@ function ProfileOverviewContent() {
         </Link>
       </div>
 
-      {/* Quick Links to Activity */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {/* Quick Links to Activity & MCP */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Link
           href="/orders"
           className="bg-white rounded-2xl border border-[#E9E2DA] hover:border-[#252525] px-5 py-4 flex items-center justify-between transition-colors"
@@ -353,6 +354,17 @@ function ProfileOverviewContent() {
           <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#252525]">
             <Heart className="w-4 h-4 text-[#F36B43]" />
             Favourites ({favourites.dishes.length + favourites.restaurants.length})
+          </span>
+          <ChevronRight className="w-4 h-4 text-[#858585]" />
+        </Link>
+
+        <Link
+          href="/mcp-connect"
+          className="bg-white rounded-2xl border border-[#E9E2DA] hover:border-[#F36B43] px-5 py-4 flex items-center justify-between transition-colors"
+        >
+          <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#252525]">
+            <PlugZap className="w-4 h-4 text-[#F36B43]" />
+            Connect AI (MCP)
           </span>
           <ChevronRight className="w-4 h-4 text-[#858585]" />
         </Link>
