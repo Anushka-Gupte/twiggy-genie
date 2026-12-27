@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 :root {
+  --font-inter: 'Inter';
+  --font-jakarta: 'Plus Jakarta Sans';
   --bg: #fff8f1;
   --surface: #ffffff;
   --ink: #252525;
