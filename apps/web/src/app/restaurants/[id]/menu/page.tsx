@@ -15,6 +15,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DishGroupCard } from '@/components/FoodCards';
+import { GuardrailConflictExplainerCard } from '@/components/GuardrailConflictExplainer';
 import {
   Breadcrumbs,
   ErrorStatePanel,
@@ -57,6 +58,7 @@ export default function RestaurantMenuPage() {
 
       const execute = () => {
         fetchRestaurantMenu(token, restaurantId, {
+          query: query.trim() || undefined,
           max_price: maxPrice ? Number(maxPrice) : undefined,
           min_spice_level: spiceBand === 'spicy' ? 4 : undefined,
           max_spice_level: spiceBand === 'mild' ? 2 : undefined,
@@ -88,13 +90,13 @@ export default function RestaurantMenuPage() {
         };
       }
 
-      const timer = setTimeout(execute, 150);
+      const timer = setTimeout(execute, 180);
       return () => {
         cancelled = true;
         clearTimeout(timer);
       };
     },
-    [token, restaurantId, maxPrice, spiceBand, handleApiError],
+    [token, restaurantId, query, maxPrice, spiceBand, handleApiError],
   );
 
   useEffect(() => {
@@ -292,25 +294,44 @@ export default function RestaurantMenuPage() {
 
       {/* Grouped Dish Grid */}
       {dishGroups.length === 0 ? (
-        <div className="rounded-2xl bg-white border border-[#E9E2DA] p-10 text-center space-y-3">
-          <p className="font-display font-bold text-base text-[#252525]">No matching dishes found</p>
-          <p className="text-xs text-[#6B6560]">
-            No safe dishes match your current search or filters at {r.name}.
-          </p>
-          {(query || maxPrice || spiceBand !== 'all') && (
-            <button
-              type="button"
-              onClick={() => {
-                setQuery('');
-                setMaxPrice('');
-                setSpiceBand('all');
-              }}
-              className="rounded-full bg-[#F36B43] text-white px-4 py-2 text-xs font-semibold"
-            >
-              Clear menu filters
-            </button>
-          )}
-        </div>
+        menu.guardrail_explainer ? (
+          <GuardrailConflictExplainerCard
+            explainer={menu.guardrail_explainer}
+            appliedDiet={menu.applied_diet}
+            excludedAllergens={menu.excluded_allergens}
+            searchTerm={query || undefined}
+            contextLabel={r.name}
+            onResetFilters={
+              query || maxPrice || spiceBand !== 'all'
+                ? () => {
+                    setQuery('');
+                    setMaxPrice('');
+                    setSpiceBand('all');
+                  }
+                : undefined
+            }
+          />
+        ) : (
+          <div className="rounded-2xl bg-white border border-[#E9E2DA] p-10 text-center space-y-3">
+            <p className="font-display font-bold text-base text-[#252525]">No matching dishes found</p>
+            <p className="text-xs text-[#6B6560]">
+              No safe dishes match your current search or filters at {r.name}.
+            </p>
+            {(query || maxPrice || spiceBand !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setMaxPrice('');
+                  setSpiceBand('all');
+                }}
+                className="rounded-full bg-[#F36B43] text-white px-4 py-2 text-xs font-semibold"
+              >
+                Clear menu filters
+              </button>
+            )}
+          </div>
+        )
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {dishGroups.map((group) => (

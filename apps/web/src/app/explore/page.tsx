@@ -1,10 +1,11 @@
 'use client';
 
-import { CITIES, CUISINES } from '@twiggy/shared';
+import { CITIES, CUISINES, type GuardrailConflictExplainer } from '@twiggy/shared';
 import { AlertCircle, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { RestaurantCard, type RestaurantCardData } from '@/components/FoodCards';
+import { GuardrailConflictExplainerCard } from '@/components/GuardrailConflictExplainer';
 import { Breadcrumbs } from '@/components/NavigationChrome';
 import { useApp } from '@/context/AppContext';
 import { fetchRestaurants } from '@/lib/api-client';
@@ -29,6 +30,10 @@ function ExplorePageContent() {
   const [queryInput, setQueryInput] = useState(urlQuery);
   const [restaurants, setRestaurants] = useState<RestaurantCardData[]>([]);
   const [totalMatches, setTotalMatches] = useState(0);
+  const [conflictExplainer, setConflictExplainer] = useState<GuardrailConflictExplainer | null>(null);
+  const [availableCitiesForCuisine, setAvailableCitiesForCuisine] = useState<string[]>([]);
+  const [appliedDiet, setAppliedDiet] = useState(effectiveProfile.diet);
+  const [excludedAllergens, setExcludedAllergens] = useState<string[]>(effectiveProfile.allergens);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,6 +80,10 @@ function ExplorePageContent() {
         if (cancelled) return;
         setRestaurants(res.restaurants);
         setTotalMatches(res.total_matches);
+        setConflictExplainer(res.guardrail_explainer ?? null);
+        setAvailableCitiesForCuisine(res.available_cities_for_cuisine ?? []);
+        setAppliedDiet(res.applied_diet);
+        setExcludedAllergens(res.excluded_allergens);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -248,24 +257,63 @@ function ExplorePageContent() {
           ))}
         </div>
       ) : restaurants.length === 0 ? (
-        <div className="rounded-2xl bg-white border border-[#E9E2DA] p-10 text-center space-y-3">
-          <p className="font-display font-bold text-base text-[#252525]">No restaurants found</p>
-          <p className="text-xs text-[#858585]">
-            Try clearing a filter or unchecking &ldquo;Open only&rdquo; to view closed kitchens too.
-          </p>
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={() => {
-                setQueryInput('');
-                router.replace(`/explore?city=${encodeURIComponent(urlCity)}`, { scroll: false });
-              }}
-              className="rounded-full bg-[#F36B43] hover:bg-[#E25B34] text-white px-4 py-2 text-xs font-semibold"
-            >
-              Clear all filters
-            </button>
-          )}
-        </div>
+        conflictExplainer ? (
+          <GuardrailConflictExplainerCard
+            explainer={conflictExplainer}
+            appliedDiet={appliedDiet}
+            excludedAllergens={excludedAllergens}
+            searchTerm={urlQuery || urlCuisine || undefined}
+            onResetFilters={
+              hasActiveFilters
+                ? () => {
+                    setQueryInput('');
+                    router.replace(`/explore?city=${encodeURIComponent(urlCity)}`, { scroll: false });
+                  }
+                : undefined
+            }
+          />
+        ) : (
+          <div className="rounded-2xl bg-white border border-[#E9E2DA] p-10 text-center space-y-4">
+            <p className="font-display font-bold text-base text-[#252525]">
+              {urlCuisine && availableCitiesForCuisine.length > 0
+                ? `No ${urlCuisine} restaurants in ${urlCity}`
+                : 'No restaurants found'}
+            </p>
+            <p className="text-xs text-[#6B6560] max-w-md mx-auto">
+              {urlCuisine && availableCitiesForCuisine.length > 0
+                ? `${urlCity} doesn't have any ${urlCuisine} kitchens in Twiggy's catalog right now. You can switch to a city that serves ${urlCuisine}, or browse all kitchens in ${urlCity}.`
+                : 'Try clearing a filter or unchecking "Open only" to view closed kitchens too.'}
+            </p>
+            {urlCuisine && availableCitiesForCuisine.length > 0 && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {availableCitiesForCuisine.map((cityOption) => (
+                  <button
+                    key={cityOption}
+                    type="button"
+                    onClick={() => updateUrlParams({ city: cityOption })}
+                    className="rounded-full bg-[#FFF0EB] hover:bg-[#F36B43] border border-[#F3D2BE] hover:border-[#F36B43] text-[#D94E26] hover:text-white px-3.5 py-1.5 text-xs font-semibold transition-colors"
+                  >
+                    Try {urlCuisine} in {cityOption}
+                  </button>
+                ))}
+              </div>
+            )}
+            {hasActiveFilters && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQueryInput('');
+                    router.replace(`/explore?city=${encodeURIComponent(urlCity)}`, { scroll: false });
+                  }}
+                  className="rounded-full bg-[#F36B43] hover:bg-[#E25B34] text-white px-4 py-2 text-xs font-semibold"
+                >
+                  Clear all filters
+                </button>
+              </div>
+            )}
+          </div>
+        )
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {restaurants.map((rest) => (

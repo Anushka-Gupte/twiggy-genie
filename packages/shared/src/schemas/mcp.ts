@@ -40,12 +40,51 @@ export const RestaurantSearchResultSchema = z.object({
   sanitized_description: z.boolean(),
 });
 
+export const SafeAlternativeRestaurantSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  cuisine: z.string(),
+  rating: z.number(),
+  estimated_delivery_minutes: z.number().int(),
+  matching_safe_dish_count: z.number().int().nonnegative(),
+  min_safe_dish_price: z.number().nullable(),
+});
+export type SafeAlternativeRestaurant = z.infer<typeof SafeAlternativeRestaurantSchema>;
+
+export const SafeAlternativeDishSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  restaurant_id: z.string(),
+  restaurant_name: z.string(),
+  cuisine: z.string(),
+  price: z.number(),
+  rating: z.number(),
+  veg_type: VegTypeSchema,
+  jain_friendly: z.boolean(),
+  spice_level: z.number().int().min(0).max(5),
+  estimated_delivery_minutes: z.number().int(),
+});
+export type SafeAlternativeDish = z.infer<typeof SafeAlternativeDishSchema>;
+
+export const GuardrailConflictExplainerSchema = z.object({
+  filtered_dishes_count: z.number().int().nonnegative(),
+  filtered_by_diet_count: z.number().int().nonnegative(),
+  filtered_by_allergen_count: z.number().int().nonnegative(),
+  matched_allergens: z.array(z.string()),
+  summary: z.string(),
+  suggested_restaurants: z.array(SafeAlternativeRestaurantSchema).optional(),
+  suggested_dishes: z.array(SafeAlternativeDishSchema).optional(),
+});
+export type GuardrailConflictExplainer = z.infer<typeof GuardrailConflictExplainerSchema>;
+
 export const SearchRestaurantsOutputSchema = z.object({
   city: z.string(),
   applied_diet: DietSchema,
   excluded_allergens: z.array(z.string()),
   total_matches: z.number().int().nonnegative(),
   restaurants: z.array(RestaurantSearchResultSchema),
+  guardrail_explainer: GuardrailConflictExplainerSchema.optional(),
+  available_cities_for_cuisine: z.array(z.string()).optional(),
 });
 export type SearchRestaurantsOutput = z.infer<typeof SearchRestaurantsOutputSchema>;
 
@@ -96,6 +135,7 @@ export const GetMenuOutputSchema = z.object({
   excluded_allergens: z.array(z.string()),
   hidden_unsafe_count: z.number().int().nonnegative(),
   dishes: z.array(MenuDishSchema),
+  guardrail_explainer: GuardrailConflictExplainerSchema.optional(),
 });
 export type GetMenuOutput = z.infer<typeof GetMenuOutputSchema>;
 

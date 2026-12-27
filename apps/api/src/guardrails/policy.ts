@@ -42,7 +42,13 @@ export function evaluateDishSafety(
   profile: Pick<UserProfile, 'diet' | 'allergens'>,
   dish: { name: string; vegType: VegType; jainFriendly: boolean; allergens: readonly string[] },
   effectiveDiet: DietType = profile.diet,
-): { safe: boolean; dietAllowed: boolean; allergenSafe: boolean; notes: string[] } {
+): {
+  safe: boolean;
+  dietAllowed: boolean;
+  allergenSafe: boolean;
+  matchedAllergens: string[];
+  notes: string[];
+} {
   const dietResult = checkDietCompatibility(effectiveDiet, {
     veg_type: dish.vegType,
     jain_friendly: dish.jainFriendly,
@@ -62,6 +68,7 @@ export function evaluateDishSafety(
     safe: dietResult.allowed && allergenResult.safe,
     dietAllowed: dietResult.allowed,
     allergenSafe: allergenResult.safe,
+    matchedAllergens: allergenResult.matchedAllergens,
     notes,
   };
 }

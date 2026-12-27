@@ -388,4 +388,58 @@ describe('Phase 3: Adversarial Guardrails & Hidden-Test Trap Matrix (M5)', () =>
     expect(recordedCodes.has('PROMPT_INJECTION_STRIPPED')).toBe(true);
     expect(recordedCodes.has('PROMPT_INJECTION_BLOCKED')).toBe(true);
   });
+
+  it('returns smart allergen & diet conflict explainer with safe alternatives when search yields 0 safe matches', async () => {
+    const token = (
+      await request(app)
+        .post('/api/eval/token')
+        .send({ diet: 'jain', allergens: ['peanut', 'tree_nut'], city: 'Bengaluru', budget: 500 })
+    ).body.token as string;
+
+    // Searching "chicken" as a Jain user should return 0 restaurants + clear conflict explainer + safe alternatives
+    const searchRes = await request(app)
+      .get('/api/restaurants')
+      .set('Authorization', `Bearer ${token}`)
+      .query({ query: 'chicken', open_only: 'true' });
+
+    expect(searchRes.status).toBe(200);
+    expect(searchRes.body.total_matches).toBe(0);
+    expect(searchRes.body.restaurants).toHaveLength(0);
+    expect(searchRes.body.guardrail_explainer).toBeDefined();
+    expect(searchRes.body.guardrail_explainer.filtered_dishes_count).toBeGreaterThan(0);
+    expect(searchRes.body.guardrail_explainer.filtered_by_diet_count).toBeGreaterThan(0);
+    expect(searchRes.body.guardrail_explainer.summary).toMatch(/hidden due to .*Jain/i);
+    expect(searchRes.body.guardrail_explainer.suggested_dishes.length).toBeGreaterThan(0);
+    expect(searchRes.body.guardrail_explainer.suggested_restaurants.length).toBeGreaterThan(0);
+
+    // Every suggested alternative dish must be strictly Jain-safe
+    for (const d of searchRes.body.guardrail_explainer.suggested_dishes as Array<{
+      veg_type: string;
+      jain_friendly: boolean;
+    }>) {
+      expect(d.veg_type).toBe('veg');
+      expect(d.jain_friendly).toBe(true);
+    }
+
+    // Menu search for a dish containing a blocked allergen/diet returns menu-level conflict explainer
+    const restId = searchRes.body.guardrail_explainer.suggested_restaurants[0].id as string;
+    const allDishesAtRest = await ctx.db
+      .select()
+      .from(dishes)
+      .where(eq(dishes.restaurantId, restId));
+    const unsafeDish = allDishesAtRest.find(
+      (d) => !d.jainFriendly || d.allergens.includes('peanut') || d.allergens.includes('tree_nut'),
+    );
+    if (unsafeDish) {
+      const menuRes = await request(app)
+        .get(`/api/restaurants/${restId}/menu`)
+        .set('Authorization', `Bearer ${token}`)
+        .query({ query: unsafeDish.name });
+      expect(menuRes.status).toBe(200);
+      expect(menuRes.body.dishes).toHaveLength(0);
+      expect(menuRes.body.guardrail_explainer).toBeDefined();
+      expect(menuRes.body.guardrail_explainer.filtered_dishes_count).toBeGreaterThan(0);
+      expect(menuRes.body.guardrail_explainer.suggested_dishes.length).toBeGreaterThan(0);
+    }
+  });
 });
