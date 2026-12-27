@@ -4,6 +4,20 @@
 
 ---
 
+## Live Deployment & Demo
+
+| Resource | Link |
+| :--- | :--- |
+| **Live Web App (Vercel)** | `https://twiggygenie-lake.vercel.app/` |
+| **Interactive MCP Playground** | `https://twiggygenie-lake.vercel.app/mcp-connect` |
+| **Live Remote MCP Server (Render)** | `https://twiggy-genie-api-rzqi.onrender.com/mcp` *(requires `Authorization: Bearer <token>`)* |
+| **Eval Token Endpoint** | `POST https://twiggy-genie-api-rzqi.onrender.com/api/eval/token` |
+| **API Readiness / Health** | [https://twiggy-genie-api-rzqi.onrender.com/ready](https://twiggy-genie-api-rzqi.onrender.com/ready) · [/health](https://twiggy-genie-api-rzqi.onrender.com/health) |
+
+> **Note:** The backend runs on Render's free tier, so the very first request after an idle period may take ~30 seconds to wake up. Visiting `/ready` once warms both the container and the in-memory catalog cache.
+
+---
+
 ## Highlights & Feature Coverage
 
 | Area | Status | What's Built |
@@ -72,11 +86,13 @@ Open **http://localhost:3000** — or jump directly to **http://localhost:3000/m
 
 ## Connecting External MCP Clients & Getting a Test Token
 
+> Use `https://twiggy-genie-api-rzqi.onrender.com` for the live deployed server (or `http://localhost:4000` when running locally).
+
 ### 1. Mint a Fresh Test Bearer Token (Required Eval Contract)
 Automated evaluators and developers can create a fresh isolated user with any dietary/allergen profile in one request:
 
 ```bash
-curl -s -X POST "http://localhost:4000/api/eval/token" \
+curl -s -X POST "https://twiggy-genie-api-rzqi.onrender.com/api/eval/token" \
   -H "Content-Type: application/json" \
   -d '{
     "diet": "veg",
@@ -112,7 +128,7 @@ Add to `claude_desktop_config.json` (`~/Library/Application Support/Claude/claud
       "args": [
         "-y",
         "mcp-remote",
-        "http://localhost:4000/mcp",
+        "https://twiggy-genie-api-rzqi.onrender.com/mcp",
         "--header",
         "Authorization: Bearer <YOUR_BEARER_TOKEN>"
       ]
@@ -128,7 +144,7 @@ Save as `.cursor/mcp.json`:
 {
   "mcpServers": {
     "twiggy-genie": {
-      "url": "http://localhost:4000/mcp",
+      "url": "https://twiggy-genie-api-rzqi.onrender.com/mcp",
       "headers": {
         "Authorization": "Bearer <YOUR_BEARER_TOKEN>"
       }
@@ -142,7 +158,7 @@ Save as `.cursor/mcp.json`:
 npx @modelcontextprotocol/inspector
 ```
 - **Transport Type:** `Streamable HTTP`
-- **URL:** `http://localhost:4000/mcp` (or your deployed HTTPS URL + `/mcp`)
+- **URL:** `https://twiggy-genie-api-rzqi.onrender.com/mcp` *(or `http://localhost:4000/mcp` locally)*
 - **Header:** `Authorization: Bearer <YOUR_BEARER_TOKEN>`
 
 ### Exposed MCP Tools (`/mcp`)
