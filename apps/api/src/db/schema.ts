@@ -9,7 +9,14 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import type { DietType, GroupOrderStatus, OrderStatus, VegType } from '@twiggy/shared';
+import type {
+  ChatRole,
+  ChatToolInvocation,
+  DietType,
+  GroupOrderStatus,
+  OrderStatus,
+  VegType,
+} from '@twiggy/shared';
 
 export const users = pgTable(
   'users',
@@ -278,4 +285,37 @@ export const groupOrderItems = pgTable(
     ),
     index('group_items_group_idx').on(table.groupOrderId),
   ],
+);
+
+export const chatSessions = pgTable(
+  'chat_sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: text('title').notNull().default('New chat'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('chat_sessions_user_updated_idx').on(table.userId, table.updatedAt)],
+);
+
+export const chatMessages = pgTable(
+  'chat_messages',
+  {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id')
+      .notNull()
+      .references(() => chatSessions.id, { onDelete: 'cascade' }),
+    role: text('role').$type<ChatRole>().notNull(),
+    content: text('content').notNull(),
+    toolInvocations: jsonb('tool_invocations')
+      .$type<ChatToolInvocation[]>()
+      .notNull()
+      .default([]),
+    seq: integer('seq').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('chat_messages_session_seq_idx').on(table.sessionId, table.seq)],
 );

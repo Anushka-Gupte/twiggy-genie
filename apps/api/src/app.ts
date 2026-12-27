@@ -13,6 +13,8 @@ import { createCartRouter } from './modules/cart/cart.routes.js';
 import { CartService } from './modules/cart/cart.service.js';
 import { createCatalogRouter } from './modules/catalog/catalog.routes.js';
 import { CatalogService } from './modules/catalog/catalog.service.js';
+import { createChatRouter } from './modules/chat/chat.routes.js';
+import { ChatHistoryService } from './modules/chat/chat.service.js';
 import { createGroupOrderRouter } from './modules/group-orders/group-order.routes.js';
 import { GroupOrderService } from './modules/group-orders/group-order.service.js';
 import { createOrderRouter } from './modules/orders/order.routes.js';
@@ -34,6 +36,7 @@ export interface AppServices {
   cartService: CartService;
   orderService: OrderService;
   groupOrderService: GroupOrderService;
+  chatHistoryService: ChatHistoryService;
   orderSimulator: OrderSimulator;
   guardrailAudit: GuardrailAuditLog;
 }
@@ -86,6 +89,7 @@ export function createAppWithServices(options: CreateAppOptions): {
     orderSimulator,
     guardrailAudit,
   );
+  const chatHistoryService = new ChatHistoryService(options.db);
 
   const requireAuth = createAuthMiddleware(authService, options.jwtSecret);
   const optionalAuth = createOptionalAuthMiddleware(authService, options.jwtSecret);
@@ -109,6 +113,7 @@ export function createAppWithServices(options: CreateAppOptions): {
   app.use('/api', requireAuth, createProfileRouter(authService));
   app.use('/api', requireAuth, createCartRouter(cartService));
   app.use('/api', requireAuth, createOrderRouter(orderService, orderSimulator));
+  app.use('/api', requireAuth, createChatRouter(chatHistoryService));
   app.use(
     '/mcp',
     requireAuth,
@@ -128,6 +133,7 @@ export function createAppWithServices(options: CreateAppOptions): {
       cartService,
       orderService,
       groupOrderService,
+      chatHistoryService,
       orderSimulator,
       guardrailAudit,
     },

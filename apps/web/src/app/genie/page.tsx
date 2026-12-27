@@ -1,6 +1,7 @@
 'use client';
 
-import { useChat } from '@ai-sdk/react';
+import { useChat, type Message } from '@ai-sdk/react';
+import type { ChatMessageView, ChatSessionSummary, ChatToolInvocation } from '@twiggy/shared';
 import {
   ArrowRight,
   ArrowUp,
@@ -9,6 +10,7 @@ import {
   CloudRain,
   CloudSun,
   Flame,
+  History,
   IndianRupee,
   Languages,
   Leaf,
@@ -22,6 +24,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Snowflake,
+  SquarePen,
   Sun,
   Volume2,
   VolumeX,
@@ -38,12 +41,20 @@ import {
   extractRecommendedDishes,
   extractRecommendedRestaurants,
 } from '@/components/genie/GenieDishCards';
+import { PastChatsDrawer } from '@/components/genie/PastChatsDrawer';
 import { useVoiceOrdering } from '@/components/genie/useVoiceOrdering';
 import { LiveOrderTracker } from '@/components/LiveOrderTracker';
 import { ProtectedRoute } from '@/components/NavigationChrome';
 import { ToolCallTrace } from '@/components/ToolCallTrace';
 import { TwiggyLogoMark } from '@/components/TwiggyLogo';
 import { useApp } from '@/context/AppContext';
+import {
+  createChatSession,
+  deleteChatSession,
+  fetchChatSession,
+  fetchChatSessions,
+  syncChatSessionMessages,
+} from '@/lib/api-client';
 import { getTimeOfDayMealContext } from '@/lib/time-of-day';
 import { useCityWeather } from '@/lib/use-city-weather';
 import { getWeatherMealContext, type WeatherMood } from '@/lib/weather';
@@ -119,6 +130,72 @@ function formatChatError(raw: string): string {
   }
 }
 
+function activeChatStorageKey(userId: string): string {
+  return `twiggy_active_chat_${userId}`;
+}
+
+function serializeToolInvocations(invocations: Message['toolInvocations']): ChatToolInvocation[] {
+  if (!Array.isArray(invocations)) return [];
+  const out: ChatToolInvocation[] = [];
+  for (const inv of invocations) {
+    if (!inv || typeof inv.toolCallId !== 'string' || typeof inv.toolName !== 'string') continue;
+    const state =
+      inv.state === 'result' || inv.state === 'call' || inv.state === 'partial-call'
+        ? inv.state
+        : 'result';
+    out.push({
+      toolCallId: inv.toolCallId,
+      toolName: inv.toolName,
+      state,
+      args: inv.args,
+      result: 'result' in inv ? inv.result : undefined,
+    });
+  }
+  return out;
+}
+
+function hydrateStoredMessages(stored: readonly ChatMessageView[]): Message[] {
+  return stored.map((m) => {
+    const toolInvocations =
+      m.tool_invocations.length > 0
+        ? m.tool_invocations.map((inv) =>
+            inv.state === 'result'
+              ? {
+                  state: 'result' as const,
+                  toolCallId: inv.toolCallId,
+                  toolName: inv.toolName,
+                  args: inv.args ?? {},
+                  result: inv.result ?? null,
+                }
+              : {
+                  state: 'call' as const,
+                  toolCallId: inv.toolCallId,
+                  toolName: inv.toolName,
+                  args: inv.args ?? {},
+                },
+          )
+        : undefined;
+
+    return {
+      id: m.id,
+      role: m.role,
+      content: m.content,
+      createdAt: new Date(m.created_at),
+      ...(toolInvocations ? { toolInvocations } : {}),
+    };
+  });
+}
+
+function buildMessagesFingerprint(msgs: readonly Message[]): string {
+  return msgs
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .map(
+      (m) =>
+        `${m.role}:${m.content.length}:${m.content.slice(-24)}:${m.toolInvocations?.length ?? 0}`,
+    )
+    .join('|');
+}
+
 function GenieChatWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -134,7 +211,16 @@ function GenieChatWorkspace() {
     addDish,
     updateCartQty,
     clearCart,
+    showToast,
   } = useApp();
+
+  const [desktopHistoryOpen, setDesktopHistoryOpen] = useState(false);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [chatSessions, setChatSessions] = useState<ChatSessionSummary[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
+  const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
 
   const [desktopCartOpen, setDesktopCartOpen] = useState<boolean>(
     () => (cartData?.cart.item_count ?? 0) > 0,
@@ -144,6 +230,9 @@ function GenieChatWorkspace() {
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const consumedQueryRef = useRef<string | null>(null);
+  const lastSyncedFingerprintRef = useRef<string>('');
+  const activeSessionIdRef = useRef<string | null>(null);
+  activeSessionIdRef.current = activeSessionId;
 
   const activeToken = token || '';
   const activeProfile = profile!;
@@ -157,6 +246,7 @@ function GenieChatWorkspace() {
 
   const {
     messages,
+    setMessages,
     input,
     setInput,
     handleInputChange,
@@ -187,13 +277,177 @@ function GenieChatWorkspace() {
   const isStreaming = status === 'submitted' || status === 'streaming';
   const queryPrompt = searchParams.get('q');
 
+  // Load persisted chat sessions from Neon Postgres & auto-resume active session on refresh
+  useEffect(() => {
+    if (!activeToken || !activeProfile?.user_id) return;
+    let cancelled = false;
+    setSessionsLoading(true);
+
+    fetchChatSessions(activeToken)
+      .then(async (sessions) => {
+        if (cancelled) return;
+        setChatSessions(sessions);
+
+        // If user navigated with a fresh ?q=... prompt, start a fresh chat instead of resuming
+        if (queryPrompt) return;
+
+        const savedId = window.sessionStorage.getItem(activeChatStorageKey(activeProfile.user_id));
+        if (savedId && sessions.some((s) => s.id === savedId)) {
+          setLoadingSessionId(savedId);
+          try {
+            const detail = await fetchChatSession(activeToken, savedId);
+            if (!cancelled) {
+              const hydrated = hydrateStoredMessages(detail.messages);
+              lastSyncedFingerprintRef.current = buildMessagesFingerprint(hydrated);
+              setActiveSessionId(detail.id);
+              setMessages(hydrated);
+            }
+          } catch {
+            window.sessionStorage.removeItem(activeChatStorageKey(activeProfile.user_id));
+          } finally {
+            if (!cancelled) setLoadingSessionId(null);
+          }
+        }
+      })
+      .catch(() => {
+        // Non-blocking: chat still works even if history table is temporarily unreachable
+      })
+      .finally(() => {
+        if (!cancelled) setSessionsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeToken, activeProfile.user_id]); // intentionally mount/user-scoped
+
+  // Persist conversation to Neon Postgres whenever a turn completes
+  useEffect(() => {
+    if (!activeToken || !activeProfile?.user_id) return;
+    if (status !== 'ready' || messages.length === 0) return;
+
+    const persistable = messages.flatMap((m) => {
+      if (m.role !== 'user' && m.role !== 'assistant') return [];
+      return [
+        {
+          id: m.id,
+          role: m.role as 'user' | 'assistant',
+          content: m.content ?? '',
+          tool_invocations: serializeToolInvocations(m.toolInvocations),
+        },
+      ];
+    });
+
+    if (persistable.length === 0) return;
+    const fingerprint = buildMessagesFingerprint(messages);
+    if (fingerprint === lastSyncedFingerprintRef.current) return;
+    lastSyncedFingerprintRef.current = fingerprint;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        let sessionId = activeSessionIdRef.current;
+        if (!sessionId) {
+          const created = await createChatSession(activeToken);
+          sessionId = created.id;
+          if (!cancelled) {
+            setActiveSessionId(sessionId);
+            window.sessionStorage.setItem(activeChatStorageKey(activeProfile.user_id), sessionId);
+          }
+        }
+        const saved = await syncChatSessionMessages(activeToken, sessionId, {
+          messages: persistable,
+        });
+        if (!cancelled) {
+          const summary: ChatSessionSummary = {
+            id: saved.id,
+            title: saved.title,
+            message_count: saved.message_count,
+            last_message_preview: saved.last_message_preview,
+            created_at: saved.created_at,
+            updated_at: saved.updated_at,
+          };
+          setChatSessions((prev) => [summary, ...prev.filter((s) => s.id !== summary.id)]);
+        }
+      } catch {
+        // Non-blocking: never interrupt ordering flow if background save hiccups
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [status, messages, activeToken, activeProfile.user_id]);
+
+  const handleSelectPastSession = useCallback(
+    async (sessionId: string) => {
+      if (!activeToken || isStreaming) return;
+      if (sessionId === activeSessionId) {
+        setMobileHistoryOpen(false);
+        return;
+      }
+      setLoadingSessionId(sessionId);
+      try {
+        const detail = await fetchChatSession(activeToken, sessionId);
+        const hydrated = hydrateStoredMessages(detail.messages);
+        lastSyncedFingerprintRef.current = buildMessagesFingerprint(hydrated);
+        setActiveSessionId(detail.id);
+        setMessages(hydrated);
+        window.sessionStorage.setItem(activeChatStorageKey(activeProfile.user_id), detail.id);
+        setMobileHistoryOpen(false);
+      } catch {
+        showToast('Could not load that conversation.', 'error');
+      } finally {
+        setLoadingSessionId(null);
+      }
+    },
+    [activeToken, activeProfile.user_id, activeSessionId, isStreaming, setMessages, showToast],
+  );
+
+  const handleStartNewChat = useCallback(() => {
+    if (isStreaming) return;
+    lastSyncedFingerprintRef.current = '';
+    setActiveSessionId(null);
+    setMessages([]);
+    window.sessionStorage.removeItem(activeChatStorageKey(activeProfile.user_id));
+    setMobileHistoryOpen(false);
+    setTimeout(() => textareaRef.current?.focus(), 50);
+  }, [isStreaming, setMessages, activeProfile.user_id]);
+
+  const handleDeletePastSession = useCallback(
+    async (sessionId: string) => {
+      if (!activeToken) return;
+      setDeletingSessionId(sessionId);
+      try {
+        await deleteChatSession(activeToken, sessionId);
+        setChatSessions((prev) => prev.filter((s) => s.id !== sessionId));
+        if (activeSessionId === sessionId) {
+          lastSyncedFingerprintRef.current = '';
+          setActiveSessionId(null);
+          setMessages([]);
+          window.sessionStorage.removeItem(activeChatStorageKey(activeProfile.user_id));
+        }
+        showToast('Conversation deleted');
+      } catch {
+        showToast('Could not delete conversation.', 'error');
+      } finally {
+        setDeletingSessionId(null);
+      }
+    },
+    [activeToken, activeProfile.user_id, activeSessionId, setMessages, showToast],
+  );
+
   useEffect(() => {
     if (queryPrompt && consumedQueryRef.current !== queryPrompt && !isStreaming) {
       consumedQueryRef.current = queryPrompt;
+      lastSyncedFingerprintRef.current = '';
+      setActiveSessionId(null);
+      setMessages([]);
+      window.sessionStorage.removeItem(activeChatStorageKey(activeProfile.user_id));
       router.replace('/genie', { scroll: false });
       void append({ role: 'user', content: queryPrompt });
     }
-  }, [queryPrompt, isStreaming, append, router]);
+  }, [queryPrompt, isStreaming, append, router, setMessages, activeProfile.user_id]);
 
   useEffect(() => {
     chatScrollRef.current?.scrollTo({
@@ -268,22 +522,87 @@ function GenieChatWorkspace() {
 
   return (
     <div className="h-[calc(100dvh-4rem-3.5rem)] lg:h-[calc(100dvh-4rem)] overflow-hidden flex bg-[#FFF8F1]">
+      {/* Collapsible Past Chats Drawer (Desktop Left Sidebar & Mobile Slide-Over) */}
+      <PastChatsDrawer
+        sessions={chatSessions}
+        activeSessionId={activeSessionId}
+        loading={sessionsLoading}
+        loadingSessionId={loadingSessionId}
+        deletingSessionId={deletingSessionId}
+        desktopOpen={desktopHistoryOpen}
+        mobileOpen={mobileHistoryOpen}
+        onCollapseDesktop={() => setDesktopHistoryOpen(false)}
+        onCloseMobile={() => setMobileHistoryOpen(false)}
+        onSelectSession={(id) => void handleSelectPastSession(id)}
+        onNewChat={handleStartNewChat}
+        onDeleteSession={(id) => void handleDeletePastSession(id)}
+      />
+
       {/* Main Conversational Concierge Column */}
       <div className="flex-1 min-w-0 flex flex-col h-full">
         {/* Compact Concierge Context Bar */}
         <div className="shrink-0 bg-[#FFF8F1]/95 backdrop-blur-xs border-b border-[#EFE3D7] px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
-          <Link
-            href="/profile/preferences"
-            className="inline-flex items-center gap-1.5 text-xs text-[#57534E] hover:text-[#111111] transition-colors min-w-0"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 text-[#26845B] shrink-0" />
-            <span className="truncate">
-              Preferences:{' '}
-              <strong className="text-[#111111]">{activeProfile.diet.toUpperCase()}</strong>
-              {formattedAllergens ? ` · No ${formattedAllergens}` : ''} · Budget ₹
-              {activeProfile.budget}
-            </span>
-          </Link>
+          <div className="flex items-center gap-2 min-w-0">
+            {/* Past Chats Drawer Toggle (Desktop) */}
+            <button
+              type="button"
+              onClick={() => setDesktopHistoryOpen((v) => !v)}
+              aria-expanded={desktopHistoryOpen}
+              className={`hidden lg:inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors shrink-0 ${
+                desktopHistoryOpen
+                  ? 'bg-[#FFEFE6] border-[#F3D2BE] text-[#E0562F]'
+                  : 'bg-white hover:bg-[#FFEFE6] border-[#E7DACD] hover:border-[#F36B43] text-[#252525] hover:text-[#E0562F]'
+              }`}
+            >
+              <History className="w-3.5 h-3.5 text-[#F36B43]" />
+              <span>Past Chats</span>
+              {chatSessions.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-[#F3ECE4] text-[#57534E] text-[10px] font-bold leading-none">
+                  {chatSessions.length}
+                </span>
+              )}
+            </button>
+
+            {/* Past Chats Drawer Toggle (Mobile/Tablet) */}
+            <button
+              type="button"
+              onClick={() => setMobileHistoryOpen(true)}
+              className="lg:hidden inline-flex items-center gap-1.5 rounded-full bg-white hover:bg-[#FFEFE6] border border-[#E7DACD] px-2.5 py-1 text-xs font-semibold text-[#252525] shrink-0"
+            >
+              <History className="w-3.5 h-3.5 text-[#F36B43]" />
+              <span className="hidden sm:inline">Past Chats</span>
+              {chatSessions.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-[#F3ECE4] text-[#57534E] text-[10px] font-bold leading-none">
+                  {chatSessions.length}
+                </span>
+              )}
+            </button>
+
+            {messages.length > 0 && (
+              <button
+                type="button"
+                disabled={isStreaming}
+                onClick={handleStartNewChat}
+                title="Start a new chat"
+                className="inline-flex items-center gap-1 rounded-full bg-white hover:bg-[#FFEFE6] border border-[#E7DACD] hover:border-[#F36B43] px-2.5 py-1 text-xs font-semibold text-[#57534E] hover:text-[#E0562F] transition-colors shrink-0 disabled:opacity-50"
+              >
+                <SquarePen className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">New</span>
+              </button>
+            )}
+
+            <Link
+              href="/profile/preferences"
+              className="inline-flex items-center gap-1.5 text-xs text-[#57534E] hover:text-[#111111] transition-colors min-w-0 ml-1"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[#26845B] shrink-0" />
+              <span className="truncate">
+                <strong className="text-[#111111]">{activeProfile.diet.toUpperCase()}</strong>
+                {formattedAllergens ? ` · No ${formattedAllergens}` : ''} · Budget ₹
+                {activeProfile.budget}
+              </span>
+            </Link>
+          </div>
 
           <div className="flex items-center gap-2 shrink-0">
             {/* Voice Replies Toggle (Speech-Out) */}

@@ -1,6 +1,9 @@
 import type {
   AddToCartOutput,
   CancelOrderOutput,
+  ChatSessionDetail,
+  ChatSessionSummary,
+  ChatToolInvocation,
   DietType,
   GetMenuOutput,
   GroupOrderView,
@@ -470,4 +473,73 @@ export async function checkoutGroupOrder(
 
 export function getGroupOrderStreamUrl(code: string): string {
   return `${PUBLIC_API_URL}/api/group-orders/${encodeURIComponent(code)}/stream`;
+}
+
+// ---------------------------------------------------------------------------
+// Persistent Multi-Session Genie Chat History API client
+// ---------------------------------------------------------------------------
+
+export async function fetchChatSessions(token: string): Promise<ChatSessionSummary[]> {
+  const res = await apiFetch<{ sessions: ChatSessionSummary[] }>('/api/chat/sessions', { token });
+  return res.sessions;
+}
+
+export async function createChatSession(
+  token: string,
+  title?: string,
+): Promise<ChatSessionDetail> {
+  const res = await apiFetch<{ session: ChatSessionDetail }>('/api/chat/sessions', {
+    method: 'POST',
+    token,
+    body: JSON.stringify(title ? { title } : {}),
+  });
+  return res.session;
+}
+
+export async function fetchChatSession(
+  token: string,
+  sessionId: string,
+): Promise<ChatSessionDetail> {
+  const res = await apiFetch<{ session: ChatSessionDetail }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
+    { token },
+  );
+  return res.session;
+}
+
+export async function syncChatSessionMessages(
+  token: string,
+  sessionId: string,
+  payload: {
+    title?: string;
+    messages: Array<{
+      id?: string;
+      role: 'user' | 'assistant';
+      content: string;
+      tool_invocations?: ChatToolInvocation[];
+    }>;
+  },
+): Promise<ChatSessionDetail> {
+  const res = await apiFetch<{ session: ChatSessionDetail }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
+    {
+      method: 'PUT',
+      token,
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.session;
+}
+
+export async function deleteChatSession(
+  token: string,
+  sessionId: string,
+): Promise<{ deleted: true; id: string }> {
+  return apiFetch<{ deleted: true; id: string }>(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: 'DELETE',
+      token,
+    },
+  );
 }
