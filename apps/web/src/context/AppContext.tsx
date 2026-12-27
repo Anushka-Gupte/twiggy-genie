@@ -76,6 +76,16 @@ function loadSavedAddresses(userId: string): SavedAddressEntry[] {
   }
 }
 
+function loadProfilePhoto(userId: string): string | null {
+  try {
+    const raw = window.localStorage.getItem(`twiggy_avatar_${userId}`);
+    if (!raw || !raw.startsWith('data:image/')) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
 function makeGuestProfile(cityInput: string): UserProfile {
   const city = normalizeCity(cityInput) ?? 'Bengaluru';
   const coords = getCityCentroid(city);
@@ -97,6 +107,7 @@ interface AppContextValue {
   token: string | null;
   profile: UserProfile | null;
   effectiveProfile: UserProfile;
+  profilePhoto: string | null;
   isAuthenticated: boolean;
   bootstrapping: boolean;
   cartData: ViewCartOutput | null;
@@ -116,6 +127,7 @@ interface AppContextValue {
   handleLogout: (expired?: boolean) => void;
   handleApiError: (err: unknown, fallbackMsg?: string) => string;
   setProfile: (next: UserProfile) => void;
+  updateProfilePhoto: (dataUrl: string | null) => void;
   refreshCartAndOrders: (overrideToken?: string) => Promise<void>;
   changeCity: (nextCity: string) => Promise<void>;
   addDish: (dish: DishCardData, replaceCart?: boolean, quantity?: number) => Promise<void>;
@@ -140,6 +152,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const [token, setToken] = useState<string | null>(null);
   const [profile, setProfileState] = useState<UserProfile | null>(null);
+  const [profilePhoto, setProfilePhoto] = useState<string | null>(null);
   const [guestCity, setGuestCity] = useState<string>('Bengaluru');
   const [cartData, setCartData] = useState<ViewCartOutput | null>(null);
   const [orders, setOrders] = useState<OrderView[]>([]);
@@ -183,6 +196,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     window.localStorage.removeItem(TOKEN_STORAGE_KEY);
     setToken(null);
     setProfileState(null);
+    setProfilePhoto(null);
     setCartData(null);
     setOrders([]);
     setFavourites({ restaurants: [], dishes: [] });
@@ -263,6 +277,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         );
         setToken(stored);
         setProfileState(prof);
+        setProfilePhoto(loadProfilePhoto(prof.user_id));
         setFavourites(loadFavourites(prof.user_id));
         setSavedAddresses(loadSavedAddresses(prof.user_id));
         return refreshCartAndOrders(stored);
@@ -302,6 +317,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       window.localStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
       setToken(nextToken);
       setProfileState(nextProfile);
+      setProfilePhoto(loadProfilePhoto(nextProfile.user_id));
       setFavourites(loadFavourites(nextProfile.user_id));
       setSavedAddresses(loadSavedAddresses(nextProfile.user_id));
       void refreshCartAndOrders(nextToken);
@@ -316,6 +332,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
     );
     setProfileState(next);
   }, []);
+
+  const updateProfilePhoto = useCallback(
+    (dataUrl: string | null) => {
+      if (!profile) return;
+      const key = `twiggy_avatar_${profile.user_id}`;
+      try {
+        if (dataUrl) {
+          window.localStorage.setItem(key, dataUrl);
+          setProfilePhoto(dataUrl);
+          showToast('Profile photo updated');
+        } else {
+          window.localStorage.removeItem(key);
+          setProfilePhoto(null);
+          showToast('Profile photo removed');
+        }
+      } catch {
+        showToast('Could not save profile photo in browser storage.', 'error');
+      }
+    },
+    [profile, showToast],
+  );
 
   const redirectToLoginForAction = useCallback(
     (reason: string) => {
@@ -528,6 +565,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     token,
     profile,
     effectiveProfile,
+    profilePhoto,
     isAuthenticated,
     bootstrapping,
     cartData,
@@ -547,6 +585,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     handleLogout,
     handleApiError,
     setProfile,
+    updateProfilePhoto,
     refreshCartAndOrders,
     changeCity,
     addDish,

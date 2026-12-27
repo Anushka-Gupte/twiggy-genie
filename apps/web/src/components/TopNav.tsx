@@ -35,6 +35,7 @@ export function TopNav() {
   const {
     isAuthenticated,
     effectiveProfile,
+    profilePhoto,
     cartData,
     activeOrderCount,
     changeCity,
@@ -44,6 +45,11 @@ export function TopNav() {
   const cartItemCount = cartData?.cart.item_count ?? 0;
   const isCartRoute = pathname.startsWith('/cart') || pathname.startsWith('/checkout');
   const isProfileRoute = pathname.startsWith('/profile');
+  const profileInitial = (
+    effectiveProfile.name?.trim().charAt(0) ||
+    effectiveProfile.email?.trim().charAt(0) ||
+    'U'
+  ).toUpperCase();
 
   return (
     <>
@@ -164,14 +170,27 @@ export function TopNav() {
                 <Link
                   href="/profile"
                   aria-current={isProfileRoute ? 'page' : undefined}
-                  className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition-colors ${
-                    isProfileRoute
-                      ? 'bg-[#F36B43] text-white shadow-xs'
-                      : 'bg-[#252525] hover:bg-[#F36B43] text-white shadow-xs'
+                  aria-label={`Profile (${effectiveProfile.name})`}
+                  title={`${effectiveProfile.name} · View profile`}
+                  className={`hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full overflow-hidden text-sm font-display font-bold transition-all shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F36B43] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FFF8F1] ${
+                    profilePhoto
+                      ? isProfileRoute
+                        ? 'ring-2 ring-[#F36B43] ring-offset-2 ring-offset-[#FFF8F1] shadow-xs'
+                        : 'border border-[#E9E2DA] hover:ring-2 hover:ring-[#F36B43]/60 hover:ring-offset-1 hover:ring-offset-[#FFF8F1] shadow-xs'
+                      : isProfileRoute
+                        ? 'bg-[#F36B43] text-white ring-2 ring-[#F36B43]/35 ring-offset-2 ring-offset-[#FFF8F1] shadow-xs'
+                        : 'bg-[#F36B43] hover:bg-[#E25B34] text-white shadow-xs'
                   }`}
                 >
-                  <User className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Profile</span>
+                  {profilePhoto ? (
+                    <img
+                      src={profilePhoto}
+                      alt={effectiveProfile.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span aria-hidden="true">{profileInitial}</span>
+                  )}
                 </Link>
 
                 <button
@@ -220,6 +239,7 @@ export function TopNav() {
             },
           ].map(({ href, label, icon: Icon, match }) => {
             const active = match(pathname);
+            const isMobileProfileTab = isAuthenticated && href === '/profile';
             return (
               <Link
                 key={href}
@@ -234,10 +254,32 @@ export function TopNav() {
                     active ? 'bg-[#F36B43] opacity-100' : 'opacity-0'
                   }`}
                 />
-                <Icon
-                  className={`w-4 h-4 mb-0.5 ${active ? 'text-[#F36B43]' : ''}`}
-                  aria-hidden="true"
-                />
+                {isMobileProfileTab ? (
+                  <span
+                    className={`w-5 h-5 mb-0.5 rounded-full overflow-hidden inline-flex items-center justify-center text-[10px] font-display font-bold ${
+                      profilePhoto
+                        ? active
+                          ? 'ring-1.5 ring-[#F36B43]'
+                          : 'border border-[#E9E2DA]'
+                        : 'bg-[#F36B43] text-white'
+                    }`}
+                  >
+                    {profilePhoto ? (
+                      <img
+                        src={profilePhoto}
+                        alt={effectiveProfile.name}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span aria-hidden="true">{profileInitial}</span>
+                    )}
+                  </span>
+                ) : (
+                  <Icon
+                    className={`w-4 h-4 mb-0.5 ${active ? 'text-[#F36B43]' : ''}`}
+                    aria-hidden="true"
+                  />
+                )}
                 {label}
               </Link>
             );
