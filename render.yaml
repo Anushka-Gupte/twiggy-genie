@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: twiggy-genie-api
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci && npm run build --workspace=@twiggy/shared && npm run build --workspace=@twiggy/api
+    startCommand: npm run start --workspace=@twiggy/api
+    healthCheckPath: /ready
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: CORS_ORIGIN
+        sync: false
+      - key: ORDER_SIMULATOR_STEP_SECONDS
+        value: '15'

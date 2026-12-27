@@ -8,6 +8,7 @@ loadDotenv();
 
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().positive().optional(),
   API_PORT: z.coerce.number().int().positive().default(4000),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   JWT_SECRET: z
@@ -19,8 +20,17 @@ const EnvSchema = z.object({
   ORDER_SIMULATOR_STEP_SECONDS: z.coerce.number().int().positive().default(15),
 });
 
-export type AppEnv = z.infer<typeof EnvSchema>;
+export type AppEnv = Omit<z.infer<typeof EnvSchema>, 'PORT'> & { API_PORT: number };
 
 export function loadEnv(): AppEnv {
-  return EnvSchema.parse(process.env);
+  const parsed = EnvSchema.parse(process.env);
+  return {
+    NODE_ENV: parsed.NODE_ENV,
+    API_PORT: parsed.PORT ?? parsed.API_PORT,
+    DATABASE_URL: parsed.DATABASE_URL,
+    JWT_SECRET: parsed.JWT_SECRET,
+    JWT_EXPIRES_IN: parsed.JWT_EXPIRES_IN,
+    CORS_ORIGIN: parsed.CORS_ORIGIN,
+    ORDER_SIMULATOR_STEP_SECONDS: parsed.ORDER_SIMULATOR_STEP_SECONDS,
+  };
 }
