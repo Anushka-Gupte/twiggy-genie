@@ -148,6 +148,41 @@ export class CatalogService {
   }
 
   /**
+   * Pre-warms the in-memory catalog cache so the first request serves in <1ms.
+   */
+  async warmCatalogCache(): Promise<{ restaurants: number; dishes: number }> {
+    const snap = await this.getCatalogSnapshot();
+    return {
+      restaurants: snap.allRestaurants.length,
+      dishes: snap.allDishes.length,
+    };
+  }
+
+  /**
+   * Exposes catalog cache health & warmth telemetry for `/health` and `/ready`.
+   */
+  getCacheStats(): {
+    warm: boolean;
+    ttl_ms: number;
+    restaurants: number;
+    dishes: number;
+    expires_in_ms: number;
+  } {
+    const now = Date.now();
+    const isWarm = Boolean(this.snapshot && (this.cacheTtlMs === 0 || this.snapshot.expiresAt > now));
+    return {
+      warm: isWarm,
+      ttl_ms: this.cacheTtlMs,
+      restaurants: this.snapshot?.allRestaurants.length ?? 0,
+      dishes: this.snapshot?.allDishes.length ?? 0,
+      expires_in_ms:
+        isWarm && this.snapshot && this.cacheTtlMs > 0
+          ? Math.max(0, this.snapshot.expiresAt - now)
+          : 0,
+    };
+  }
+
+  /**
    * Loads all 120 restaurants and 3,000 dishes once per short TTL window and indexes them
    * in memory so search, menu, cuisine, and dish discovery take <1ms without remote DB scans.
    * Concurrent requests during a cold fill share a single in-flight promise.

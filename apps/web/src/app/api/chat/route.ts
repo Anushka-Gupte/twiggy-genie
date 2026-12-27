@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { type OrderView, type UserProfile } from '@twiggy/shared';
 import { convertToCoreMessages, generateText, streamText, type Message } from 'ai';
 import { createLanguageModel, resolveProviderOrder } from '@/lib/llm';
@@ -11,6 +12,37 @@ export const maxDuration = 60;
 const API_BASE_URL =
   process.env.API_BASE_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 const MCP_SERVER_URL = process.env.MCP_SERVER_URL || `${API_BASE_URL}/mcp`;
+
+// Per-token sliding-window rate limiter on POST /api/chat (30 turns / minute)
+const CHAT_RATE_WINDOW_MS = 60_000;
+const CHAT_RATE_MAX = 30;
+const chatRateBuckets = new Map<string, number[]>();
+
+function checkChatRateLimit(bearerToken: string): {
+  allowed: boolean;
+  remaining: number;
+  retryAfterSeconds: number;
+} {
+  const key = createHash('sha256').update(bearerToken).digest('hex').slice(0, 16);
+  const now = Date.now();
+  const cutoff = now - CHAT_RATE_WINDOW_MS;
+  const recent = (chatRateBuckets.get(key) ?? []).filter((ts) => ts > cutoff);
+
+  if (recent.length >= CHAT_RATE_MAX) {
+    const oldest = recent[0] ?? now;
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + CHAT_RATE_WINDOW_MS - now) / 1000));
+    chatRateBuckets.set(key, recent);
+    return { allowed: false, remaining: 0, retryAfterSeconds };
+  }
+
+  recent.push(now);
+  chatRateBuckets.set(key, recent);
+  return {
+    allowed: true,
+    remaining: Math.max(0, CHAT_RATE_MAX - recent.length),
+    retryAfterSeconds: 0,
+  };
+}
 
 async function fetchUserContext(bearerToken: string): Promise<{
   profile: UserProfile;
@@ -82,12 +114,42 @@ function compactChatHistory(messages: Message[]): Message[] {
 }
 
 export async function POST(req: Request): Promise<Response> {
+  const requestId = `chat_${randomUUID()}`;
   const authHeader = req.headers.get('authorization');
   const bearerToken = authHeader?.replace(/^Bearer\s+/i, '').trim();
   if (!bearerToken) {
     return Response.json(
-      { error: { code: 'UNAUTHORIZED', message: 'Authorization Bearer token is required.' } },
-      { status: 401 },
+      {
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Authorization Bearer token is required.',
+          request_id: requestId,
+        },
+      },
+      { status: 401, headers: { 'X-Request-Id': requestId } },
+    );
+  }
+
+  const rate = checkChatRateLimit(bearerToken);
+  if (!rate.allowed) {
+    return Response.json(
+      {
+        error: {
+          code: 'RATE_LIMIT_EXCEEDED',
+          message: `Too many Genie chat requests. Please retry in ${rate.retryAfterSeconds}s.`,
+          retry_after_seconds: rate.retryAfterSeconds,
+          request_id: requestId,
+        },
+      },
+      {
+        status: 429,
+        headers: {
+          'X-Request-Id': requestId,
+          'Retry-After': String(rate.retryAfterSeconds),
+          'X-RateLimit-Limit': String(CHAT_RATE_MAX),
+          'X-RateLimit-Remaining': '0',
+        },
+      },
     );
   }
 

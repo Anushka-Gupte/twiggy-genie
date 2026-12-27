@@ -20,9 +20,19 @@ const { app, services } = createAppWithServices({
 });
 
 services.orderSimulator.start();
+void services.catalogService.warmCatalogCache().catch(() => {});
 
 const server = app.listen(env.API_PORT, () => {
-  console.log(`Twiggy API listening on http://localhost:${env.API_PORT}`);
+  console.log(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: 'info',
+      event: 'server_started',
+      service: 'twiggy-api',
+      url: `http://localhost:${env.API_PORT}`,
+      node_env: env.NODE_ENV,
+    }),
+  );
 });
 
 async function shutdown(signal: string): Promise<void> {
