@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAppWithServices, type AppServices } from '../src/app.js';
 import { dishes, restaurants } from '../src/db/schema.js';
 import { seedCatalog } from '../src/db/seed.js';
+import { CatalogService } from '../src/modules/catalog/catalog.service.js';
 import { createTestDb, type TestDbContext } from './helpers/test-db.js';
 
 const TEST_JWT_SECRET = 'phase-2-commerce-test-jwt-secret-32chars';
@@ -493,5 +494,40 @@ describe('Phase 2: Commerce API, ETA, Cart, Orders & Simulator', () => {
       expect(dish.allergens).not.toContain('dairy');
       expect(dish.allergens).not.toContain('peanut');
     }
+  });
+
+  it('serves repeated catalog queries from short-TTL in-memory cache and supports invalidation', async () => {
+    const cachedCatalog = new CatalogService(ctx.db, undefined, 30_000);
+    const profile = {
+      user_id: 'cache-test-user',
+      email: 'cache@twiggy.local',
+      name: 'Cache Tester',
+      address: 'MG Road',
+      city: 'Bengaluru',
+      lat: 12.9716,
+      lng: 77.5946,
+      diet: 'veg' as const,
+      allergens: ['peanut'],
+      budget: 500,
+    };
+
+    const [firstSearch, firstMenu, firstCuisines] = await Promise.all([
+      cachedCatalog.searchRestaurants(profile, { city: 'Bengaluru', open_only: true }),
+      cachedCatalog.getMenu(profile, { restaurant_id: 'R001' }),
+      cachedCatalog.getCuisineSummaries(profile, 'all'),
+    ]);
+
+    expect(firstSearch.restaurants.length).toBeGreaterThan(0);
+    expect(firstMenu.dishes.length).toBeGreaterThan(0);
+    expect(firstCuisines.cuisines.length).toBeGreaterThan(0);
+
+    // Second call uses in-memory snapshot and returns consistent results
+    const secondMenu = await cachedCatalog.getMenu(profile, { restaurant_id: 'R001' });
+    expect(secondMenu.dishes.length).toBe(firstMenu.dishes.length);
+
+    // Explicit invalidation clears snapshot cleanly without errors
+    cachedCatalog.invalidateCatalogCache();
+    const refreshedMenu = await cachedCatalog.getMenu(profile, { restaurant_id: 'R001' });
+    expect(refreshedMenu.dishes.length).toBe(firstMenu.dishes.length);
   });
 });

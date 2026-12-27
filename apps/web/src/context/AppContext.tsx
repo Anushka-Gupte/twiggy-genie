@@ -22,11 +22,13 @@ import {
 import {
   ApiClientError,
   addDishToCart,
+  clearApiReadCache,
   clearUserCart,
   fetchCart,
   fetchOrders,
   fetchProfile,
   patchProfile,
+  setApiReadCacheScope,
   updateCartQuantity,
 } from '@/lib/api-client';
 import type { DishCardData, RestaurantCardData } from '@/components/FoodCards';
@@ -177,6 +179,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [toast]);
 
   const clearSessionState = useCallback(() => {
+    clearApiReadCache();
     window.localStorage.removeItem(TOKEN_STORAGE_KEY);
     setToken(null);
     setProfileState(null);
@@ -255,6 +258,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     fetchProfile(stored)
       .then((prof) => {
+        setApiReadCacheScope(
+          `${prof.user_id}|${prof.diet}|${[...prof.allergens].sort().join(',')}|${prof.budget}|${prof.city}`,
+        );
         setToken(stored);
         setProfileState(prof);
         setFavourites(loadFavourites(prof.user_id));
@@ -289,6 +295,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const handleAuthenticated = useCallback(
     (nextToken: string, nextProfile: UserProfile) => {
+      clearApiReadCache();
+      setApiReadCacheScope(
+        `${nextProfile.user_id}|${nextProfile.diet}|${[...nextProfile.allergens].sort().join(',')}|${nextProfile.budget}|${nextProfile.city}`,
+      );
       window.localStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
       setToken(nextToken);
       setProfileState(nextProfile);
@@ -300,6 +310,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const setProfile = useCallback((next: UserProfile) => {
+    clearApiReadCache();
+    setApiReadCacheScope(
+      `${next.user_id}|${next.diet}|${[...next.allergens].sort().join(',')}|${next.budget}|${next.city}`,
+    );
     setProfileState(next);
   }, []);
 
@@ -503,6 +517,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => profile ?? makeGuestProfile(guestCity),
     [profile, guestCity],
   );
+
+  useEffect(() => {
+    setApiReadCacheScope(
+      `${effectiveProfile.user_id}|${effectiveProfile.diet}|${[...effectiveProfile.allergens].sort().join(',')}|${effectiveProfile.budget}|${effectiveProfile.city}`,
+    );
+  }, [effectiveProfile]);
 
   const value: AppContextValue = {
     token,

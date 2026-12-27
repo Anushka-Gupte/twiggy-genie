@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DishGroupCard } from '@/components/FoodCards';
 import {
   Breadcrumbs,
@@ -46,41 +46,60 @@ export default function RestaurantMenuPage() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
-  const loadMenu = useCallback(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setNotFound(false);
+  const loadMenu = useCallback(
+    (immediate = false) => {
+      let cancelled = false;
+      setLoading(true);
+      setError(null);
+      setNotFound(false);
 
-    const timer = setTimeout(() => {
-      fetchRestaurantMenu(token, restaurantId, {
-        max_price: maxPrice ? Number(maxPrice) : undefined,
-        min_spice_level: spiceBand === 'spicy' ? 4 : undefined,
-        max_spice_level: spiceBand === 'mild' ? 2 : undefined,
-        include_unsafe: false,
-      })
-        .then((res) => {
-          if (!cancelled) setMenu(res);
+      const execute = () => {
+        fetchRestaurantMenu(token, restaurantId, {
+          max_price: maxPrice ? Number(maxPrice) : undefined,
+          min_spice_level: spiceBand === 'spicy' ? 4 : undefined,
+          max_spice_level: spiceBand === 'mild' ? 2 : undefined,
+          include_unsafe: false,
         })
-        .catch((err) => {
-          if (cancelled) return;
-          if (err instanceof ApiClientError && err.status === 404) {
-            setNotFound(true);
-          } else {
-            setError(handleApiError(err, 'Failed to load restaurant menu.'));
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false);
-        });
-    }, 150);
+          .then((res) => {
+            if (!cancelled) setMenu(res);
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            if (err instanceof ApiClientError && err.status === 404) {
+              setNotFound(true);
+            } else {
+              setError(handleApiError(err, 'Failed to load restaurant menu.'));
+            }
+          })
+          .finally(() => {
+            if (!cancelled) {
+              hasLoadedRef.current = true;
+              setLoading(false);
+            }
+          });
+      };
 
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [token, restaurantId, maxPrice, spiceBand, handleApiError]);
+      if (immediate || !hasLoadedRef.current) {
+        execute();
+        return () => {
+          cancelled = true;
+        };
+      }
+
+      const timer = setTimeout(execute, 150);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    },
+    [token, restaurantId, maxPrice, spiceBand, handleApiError],
+  );
+
+  useEffect(() => {
+    hasLoadedRef.current = false;
+  }, [token, restaurantId]);
 
   useEffect(() => {
     return loadMenu();
@@ -143,7 +162,7 @@ export default function RestaurantMenuPage() {
         message={error || 'Failed to fetch menu items.'}
         primaryHref={`/restaurants/${encodeURIComponent(restaurantId)}`}
         primaryLabel="Back to Restaurant"
-        onRetry={loadMenu}
+        onRetry={() => loadMenu(true)}
       />
     );
   }

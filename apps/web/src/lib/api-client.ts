@@ -96,6 +96,80 @@ async function apiFetch<T>(
   return data as T;
 }
 
+const READ_CACHE_TTL_MS = 30_000;
+const READ_CACHE_MAX_ENTRIES = 160;
+
+interface ReadCacheEntry {
+  expiresAt: number;
+  data: unknown;
+}
+
+const readCache = new Map<string, ReadCacheEntry>();
+const inflightReadRequests = new Map<string, Promise<unknown>>();
+let readCacheScope = 'guest';
+
+/**
+ * Updates the active user/profile cache scope (user_id, diet, allergens, budget, city).
+ * Changing scope immediately prevents stale reads from a previous profile from being served.
+ */
+export function setApiReadCacheScope(scope: string): void {
+  if (scope !== readCacheScope) {
+    readCacheScope = scope;
+    readCache.clear();
+  }
+}
+
+/**
+ * Clears all cached read responses (called on profile updates, login, and logout).
+ */
+export function clearApiReadCache(): void {
+  readCache.clear();
+  inflightReadRequests.clear();
+}
+
+function buildReadCacheKey(path: string, token: string | null): string {
+  const authTag = token ? `tok:${token.slice(-16)}` : 'guest';
+  return `${readCacheScope}::${authTag}::${path}`;
+}
+
+async function cachedApiGet<T>(path: string, token: string | null): Promise<T> {
+  const key = buildReadCacheKey(path, token);
+  const now = Date.now();
+  const cached = readCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.data as T;
+  }
+
+  const inflight = inflightReadRequests.get(key);
+  if (inflight) {
+    return inflight as Promise<T>;
+  }
+
+  const promise = apiFetch<T>(path, { token: token ?? undefined })
+    .then((data) => {
+      // Only store if scope did not change while request was in flight
+      if (key.startsWith(`${readCacheScope}::`)) {
+        if (readCache.size >= READ_CACHE_MAX_ENTRIES) {
+          const oldestKey = readCache.keys().next().value;
+          if (oldestKey) readCache.delete(oldestKey);
+        }
+        readCache.set(key, {
+          expiresAt: Date.now() + READ_CACHE_TTL_MS,
+          data,
+        });
+      }
+      return data;
+    })
+    .finally(() => {
+      if (inflightReadRequests.get(key) === promise) {
+        inflightReadRequests.delete(key);
+      }
+    });
+
+  inflightReadRequests.set(key, promise);
+  return promise;
+}
+
 function buildQuery(params: Record<string, string | number | boolean | undefined>): string {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
@@ -154,6 +228,7 @@ export async function patchProfile(
     token,
     body: JSON.stringify(updates),
   });
+  clearApiReadCache();
   return res.profile;
 }
 
@@ -162,9 +237,10 @@ export async function fetchCuisines(
   city?: string,
 ): Promise<{ city: string; cuisines: CuisineSummaryItem[] }> {
   const qs = buildQuery({ city });
-  return apiFetch<{ city: string; cuisines: CuisineSummaryItem[] }>(`/api/cuisines${qs}`, {
-    token: token ?? undefined,
-  });
+  return cachedApiGet<{ city: string; cuisines: CuisineSummaryItem[] }>(
+    `/api/cuisines${qs}`,
+    token,
+  );
 }
 
 export async function fetchRestaurants(
@@ -180,9 +256,7 @@ export async function fetchRestaurants(
   } = {},
 ): Promise<SearchRestaurantsOutput> {
   const qs = buildQuery(filters);
-  return apiFetch<SearchRestaurantsOutput>(`/api/restaurants${qs}`, {
-    token: token ?? undefined,
-  });
+  return cachedApiGet<SearchRestaurantsOutput>(`/api/restaurants${qs}`, token);
 }
 
 export async function fetchRestaurantMenu(
@@ -197,9 +271,9 @@ export async function fetchRestaurantMenu(
   } = {},
 ): Promise<GetMenuOutput> {
   const qs = buildQuery(filters);
-  return apiFetch<GetMenuOutput>(
+  return cachedApiGet<GetMenuOutput>(
     `/api/restaurants/${encodeURIComponent(restaurantId)}/menu${qs}`,
-    { token: token ?? undefined },
+    token,
   );
 }
 
@@ -220,9 +294,7 @@ export async function fetchDishes(
   } = {},
 ): Promise<DiscoverDishesResponse> {
   const qs = buildQuery(filters);
-  return apiFetch<DiscoverDishesResponse>(`/api/dishes${qs}`, {
-    token: token ?? undefined,
-  });
+  return cachedApiGet<DiscoverDishesResponse>(`/api/dishes${qs}`, token);
 }
 
 export async function fetchCart(token: string): Promise<ViewCartOutput> {

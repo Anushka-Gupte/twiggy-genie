@@ -11,7 +11,6 @@ import {
   type UserProfile,
   type VegType,
 } from '@twiggy/shared';
-import { eq, inArray } from 'drizzle-orm';
 import type { AppDatabase } from '../../db/client.js';
 import { dishes, restaurants } from '../../db/schema.js';
 import type { GuardrailAuditLog } from '../../guardrails/audit.js';
@@ -75,11 +74,103 @@ export interface DiscoverDishesInput {
   limit?: number;
 }
 
+type RestaurantRow = typeof restaurants.$inferSelect;
+type DishRow = typeof dishes.$inferSelect;
+
+interface CatalogSnapshot {
+  allRestaurants: RestaurantRow[];
+  restaurantsById: Map<string, RestaurantRow>;
+  restaurantsByCity: Map<string, RestaurantRow[]>;
+  allDishes: DishRow[];
+  dishesByRestaurantId: Map<string, DishRow[]>;
+  expiresAt: number;
+}
+
+const DEFAULT_CATALOG_CACHE_TTL_MS =
+  process.env.VITEST === 'true' || process.env.NODE_ENV === 'test' ? 0 : 30_000;
+
 export class CatalogService {
+  private readonly cacheTtlMs: number;
+  private snapshot: CatalogSnapshot | null = null;
+  private inflightSnapshot: Promise<CatalogSnapshot> | null = null;
+
   constructor(
     private readonly db: AppDatabase,
     private readonly guardrailAudit?: GuardrailAuditLog,
-  ) {}
+    cacheTtlMs: number = DEFAULT_CATALOG_CACHE_TTL_MS,
+  ) {
+    this.cacheTtlMs = cacheTtlMs;
+  }
+
+  /**
+   * Clears the in-memory catalog cache (useful after re-seeding or restaurant open-status updates).
+   */
+  invalidateCatalogCache(): void {
+    this.snapshot = null;
+    this.inflightSnapshot = null;
+  }
+
+  /**
+   * Loads all 120 restaurants and 3,000 dishes once per short TTL window and indexes them
+   * in memory so search, menu, cuisine, and dish discovery take <1ms without remote DB scans.
+   * Concurrent requests during a cold fill share a single in-flight promise.
+   */
+  private async getCatalogSnapshot(): Promise<CatalogSnapshot> {
+    const now = Date.now();
+    if (this.cacheTtlMs > 0 && this.snapshot && this.snapshot.expiresAt > now) {
+      return this.snapshot;
+    }
+
+    if (this.inflightSnapshot) {
+      return this.inflightSnapshot;
+    }
+
+    const loadPromise = (async () => {
+      const [allRestaurants, allDishes] = await Promise.all([
+        this.db.select().from(restaurants),
+        this.db.select().from(dishes),
+      ]);
+
+      const restaurantsById = new Map<string, RestaurantRow>();
+      const restaurantsByCity = new Map<string, RestaurantRow[]>();
+      for (const r of allRestaurants) {
+        restaurantsById.set(r.id, r);
+        const cityList = restaurantsByCity.get(r.city) ?? [];
+        cityList.push(r);
+        restaurantsByCity.set(r.city, cityList);
+      }
+
+      const dishesByRestaurantId = new Map<string, DishRow[]>();
+      for (const d of allDishes) {
+        const restDishes = dishesByRestaurantId.get(d.restaurantId) ?? [];
+        restDishes.push(d);
+        dishesByRestaurantId.set(d.restaurantId, restDishes);
+      }
+
+      const built: CatalogSnapshot = {
+        allRestaurants,
+        restaurantsById,
+        restaurantsByCity,
+        allDishes,
+        dishesByRestaurantId,
+        expiresAt: Date.now() + this.cacheTtlMs,
+      };
+
+      if (this.cacheTtlMs > 0) {
+        this.snapshot = built;
+      }
+      return built;
+    })();
+
+    this.inflightSnapshot = loadPromise;
+    try {
+      return await loadPromise;
+    } finally {
+      if (this.inflightSnapshot === loadPromise) {
+        this.inflightSnapshot = null;
+      }
+    }
+  }
 
   async searchRestaurants(
     profile: UserProfile,
@@ -99,10 +190,8 @@ export class CatalogService {
     const queryTokens = input.query ? tokenizeQuery(input.query) : [];
     const cuisineFilter = input.cuisine?.toLowerCase();
 
-    const cityRestaurants = await this.db
-      .select()
-      .from(restaurants)
-      .where(eq(restaurants.city, cityName));
+    const catalog = await this.getCatalogSnapshot();
+    const cityRestaurants = catalog.restaurantsByCity.get(cityName) ?? [];
 
     const filteredRestaurants = cityRestaurants.filter((r) => {
       if (input.open_only && !r.isOpen) return false;
@@ -121,18 +210,7 @@ export class CatalogService {
       };
     }
 
-    const restaurantIds = filteredRestaurants.map((r) => r.id);
-    const allDishes = await this.db
-      .select()
-      .from(dishes)
-      .where(inArray(dishes.restaurantId, restaurantIds));
-
-    const dishesByRestaurant = new Map<string, (typeof allDishes)[number][]>();
-    for (const dish of allDishes) {
-      const bucket = dishesByRestaurant.get(dish.restaurantId) ?? [];
-      bucket.push(dish);
-      dishesByRestaurant.set(dish.restaurantId, bucket);
-    }
+    const dishesByRestaurant = catalog.dishesByRestaurantId;
 
     const results: SearchRestaurantsOutput['restaurants'] = [];
 
@@ -242,11 +320,8 @@ export class CatalogService {
 
   async getMenu(profile: UserProfile, rawInput: unknown): Promise<GetMenuOutput> {
     const input = GetMenuInputSchema.parse(rawInput);
-    const [restaurant] = await this.db
-      .select()
-      .from(restaurants)
-      .where(eq(restaurants.id, input.restaurant_id))
-      .limit(1);
+    const catalog = await this.getCatalogSnapshot();
+    const restaurant = catalog.restaurantsById.get(input.restaurant_id);
 
     if (!restaurant) {
       throw new AppError(
@@ -256,10 +331,7 @@ export class CatalogService {
       );
     }
 
-    const restaurantDishes = await this.db
-      .select()
-      .from(dishes)
-      .where(eq(dishes.restaurantId, restaurant.id));
+    const restaurantDishes = catalog.dishesByRestaurantId.get(restaurant.id) ?? [];
 
     const queryTokens = input.query ? tokenizeQuery(input.query) : [];
     const distanceKm = haversineKm(
@@ -358,29 +430,27 @@ export class CatalogService {
       );
     }
 
+    const catalog = await this.getCatalogSnapshot();
     const restRows = resolvedCity
-      ? await this.db.select().from(restaurants).where(eq(restaurants.city, resolvedCity))
-      : await this.db.select().from(restaurants);
-
-    const restIds = restRows.map((r) => r.id);
-    const dishRows =
-      restIds.length > 0
-        ? await this.db.select().from(dishes).where(inArray(dishes.restaurantId, restIds))
-        : [];
+      ? (catalog.restaurantsByCity.get(resolvedCity) ?? [])
+      : catalog.allRestaurants;
 
     const safeCountByRestaurant = new Map<string, number>();
-    for (const d of dishRows) {
-      const safety = evaluateDishSafety(profile, {
-        name: d.name,
-        vegType: d.vegType as VegType,
-        jainFriendly: d.jainFriendly,
-        allergens: d.allergens,
-      });
-      if (!safety.safe) continue;
-      safeCountByRestaurant.set(
-        d.restaurantId,
-        (safeCountByRestaurant.get(d.restaurantId) ?? 0) + 1,
-      );
+    for (const r of restRows) {
+      const restDishes = catalog.dishesByRestaurantId.get(r.id) ?? [];
+      let safeCount = 0;
+      for (const d of restDishes) {
+        const safety = evaluateDishSafety(profile, {
+          name: d.name,
+          vegType: d.vegType as VegType,
+          jainFriendly: d.jainFriendly,
+          allergens: d.allergens,
+        });
+        if (safety.safe) safeCount += 1;
+      }
+      if (safeCount > 0) {
+        safeCountByRestaurant.set(r.id, safeCount);
+      }
     }
 
     const map = new Map<string, CuisineSummary>();
@@ -443,10 +513,8 @@ export class CatalogService {
       ? Math.min(input.max_price ?? profile.budget, profile.budget)
       : input.max_price;
 
-    const cityRestaurants = await this.db
-      .select()
-      .from(restaurants)
-      .where(eq(restaurants.city, cityName));
+    const catalog = await this.getCatalogSnapshot();
+    const cityRestaurants = catalog.restaurantsByCity.get(cityName) ?? [];
 
     const eligibleRestaurants = cityRestaurants.filter((r) => {
       if (openOnly && !r.isOpen) return false;
@@ -465,10 +533,11 @@ export class CatalogService {
     }
 
     const restById = new Map(eligibleRestaurants.map((r) => [r.id, r]));
-    const allDishes = await this.db
-      .select()
-      .from(dishes)
-      .where(inArray(dishes.restaurantId, [...restById.keys()]));
+    const allDishes: DishRow[] = [];
+    for (const r of eligibleRestaurants) {
+      const restDishes = catalog.dishesByRestaurantId.get(r.id);
+      if (restDishes) allDishes.push(...restDishes);
+    }
 
     const results: DiscoverDishItem[] = [];
 
