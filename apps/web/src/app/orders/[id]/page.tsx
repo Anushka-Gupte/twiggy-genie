@@ -4,6 +4,7 @@ import { CANCELLABLE_ORDER_STATUSES, type OrderView } from '@twiggy/shared';
 import {
   ArrowRight,
   Clock,
+  Loader2,
   MapPin,
   Sparkles,
   Store,
@@ -36,36 +37,41 @@ function OrderDetailsContent() {
   const [error, setError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
 
-  const loadOrder = useCallback(() => {
-    if (!token) return;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setNotFound(false);
+  const loadOrder = useCallback(
+    (background = false) => {
+      if (!token) return;
+      let cancelled = false;
+      if (!background) {
+        setLoading(true);
+        setError(null);
+        setNotFound(false);
+      }
 
-    trackUserOrder(token, orderId)
-      .then((res) => {
-        if (!cancelled) setOrder(res.order);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (err instanceof ApiClientError && (err.status === 404 || err.status === 403)) {
-          setNotFound(true);
-        } else {
-          setError(handleApiError(err, 'Unable to load order details.'));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      trackUserOrder(token, orderId)
+        .then((res) => {
+          if (!cancelled) setOrder(res.order);
+        })
+        .catch((err) => {
+          if (cancelled || background) return;
+          if (err instanceof ApiClientError && (err.status === 404 || err.status === 403)) {
+            setNotFound(true);
+          } else {
+            setError(handleApiError(err, 'Unable to load order details.'));
+          }
+        })
+        .finally(() => {
+          if (!cancelled && !background) setLoading(false);
+        });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [token, orderId, handleApiError]);
+      return () => {
+        cancelled = true;
+      };
+    },
+    [token, orderId, handleApiError],
+  );
 
   useEffect(() => {
-    return loadOrder();
+    return loadOrder(false);
   }, [loadOrder]);
 
   async function handleCancel() {
@@ -75,7 +81,7 @@ function OrderDetailsContent() {
       const res = await cancelUserOrder(token, order.order_id, 'Cancelled from Order Details');
       setOrder((prev) => (prev ? { ...prev, status: res.status } : prev));
       await refreshCartAndOrders();
-      loadOrder();
+      loadOrder(true);
       showToast('Order cancelled');
     } catch (err) {
       showToast(handleApiError(err, 'Could not cancel order'), 'error');
@@ -84,11 +90,13 @@ function OrderDetailsContent() {
     }
   }
 
-  if (loading) {
+  if (loading && !order) {
     return (
-      <div className="max-w-4xl mx-auto px-4 py-12 space-y-4">
-        <div className="h-44 rounded-2xl bg-white border border-[#E9E2DA] animate-pulse" />
-        <div className="h-64 rounded-2xl bg-white border border-[#E9E2DA] animate-pulse" />
+      <div className="max-w-4xl mx-auto px-4 py-16">
+        <div className="bg-white rounded-2xl border border-[#E9E2DA] p-10 flex flex-col items-center justify-center gap-3 text-center">
+          <Loader2 className="w-7 h-7 text-[#F36B43] animate-spin" />
+          <p className="text-sm font-semibold text-[#252525]">Loading order details...</p>
+        </div>
       </div>
     );
   }
@@ -111,7 +119,7 @@ function OrderDetailsContent() {
         message={error || 'Something went wrong while fetching this order.'}
         primaryHref="/orders"
         primaryLabel="Back to My Orders"
-        onRetry={loadOrder}
+        onRetry={() => loadOrder(false)}
       />
     );
   }

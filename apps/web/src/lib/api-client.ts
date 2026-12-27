@@ -3,6 +3,7 @@ import type {
   CancelOrderOutput,
   DietType,
   GetMenuOutput,
+  GroupOrderView,
   OrderView,
   PlaceOrderOutput,
   PreviewOrderOutput,
@@ -384,4 +385,89 @@ export async function cancelUserOrder(
 
 export function getOrderStreamUrl(orderId: string, token: string): string {
   return `${PUBLIC_API_URL}/api/orders/${encodeURIComponent(orderId)}/stream?token=${encodeURIComponent(token)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Bonus: Shared-link Group Orders API client
+// ---------------------------------------------------------------------------
+
+export async function createGroupOrder(
+  token: string,
+  payload: { restaurant_id: string; title?: string; import_host_cart?: boolean },
+): Promise<{ group: GroupOrderView; host_participant_token: string }> {
+  return apiFetch<{ group: GroupOrderView; host_participant_token: string }>('/api/group-orders', {
+    method: 'POST',
+    token,
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchMyGroupOrders(token: string): Promise<GroupOrderView[]> {
+  const res = await apiFetch<{ group_orders: GroupOrderView[] }>('/api/group-orders', { token });
+  return res.group_orders;
+}
+
+export async function fetchGroupOrder(code: string): Promise<GroupOrderView> {
+  const res = await apiFetch<{ group: GroupOrderView }>(
+    `/api/group-orders/${encodeURIComponent(code)}`,
+  );
+  return res.group;
+}
+
+export async function upsertGroupOrderItem(
+  code: string,
+  payload: {
+    participant_token?: string;
+    participant_name?: string;
+    diet?: DietType;
+    allergens?: string[];
+    dish_id: string;
+    quantity: number;
+    mode?: 'increment' | 'set';
+  },
+  token?: string | null,
+): Promise<{ group: GroupOrderView; participant_token: string; message: string }> {
+  return apiFetch<{ group: GroupOrderView; participant_token: string; message: string }>(
+    `/api/group-orders/${encodeURIComponent(code)}/items`,
+    {
+      method: 'POST',
+      token: token ?? undefined,
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function setGroupOrderLock(
+  token: string,
+  code: string,
+  locked: boolean,
+): Promise<GroupOrderView> {
+  const res = await apiFetch<{ group: GroupOrderView }>(
+    `/api/group-orders/${encodeURIComponent(code)}/lock`,
+    {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify({ locked }),
+    },
+  );
+  return res.group;
+}
+
+export async function checkoutGroupOrder(
+  token: string,
+  code: string,
+  payload: { delivery_address?: string; high_value_confirmed?: boolean } = {},
+): Promise<{ order: OrderView; group: GroupOrderView; message: string }> {
+  return apiFetch<{ order: OrderView; group: GroupOrderView; message: string }>(
+    `/api/group-orders/${encodeURIComponent(code)}/checkout`,
+    {
+      method: 'POST',
+      token,
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function getGroupOrderStreamUrl(code: string): string {
+  return `${PUBLIC_API_URL}/api/group-orders/${encodeURIComponent(code)}/stream`;
 }

@@ -9,17 +9,41 @@ import {
   ShieldCheck,
   ShoppingBag,
   Trash2,
+  Users,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useState } from 'react';
 import { Breadcrumbs, ProtectedRoute, SmartBackButton } from '@/components/NavigationChrome';
 import { SafeFoodImage } from '@/components/SafeFoodImage';
 import { useApp } from '@/context/AppContext';
+import { createGroupOrder } from '@/lib/api-client';
 import { getDishDetailsHref, parseDishVariant } from '@/lib/dish-grouping';
 import { getDishImage } from '@/lib/food-images';
 
 function CartPageContent() {
-  const { profile, cartData, cartBusy, updateCartQty, clearCart } = useApp();
+  const router = useRouter();
+  const { token, profile, cartData, cartBusy, updateCartQty, clearCart, showToast, handleApiError } =
+    useApp();
+  const [startingGroup, setStartingGroup] = useState(false);
   const cart = cartData?.cart;
+
+  async function handleStartGroupOrder() {
+    if (!token || !cart?.restaurant_id) return;
+    setStartingGroup(true);
+    try {
+      const res = await createGroupOrder(token, {
+        restaurant_id: cart.restaurant_id,
+        import_host_cart: true,
+      });
+      showToast(`Group order ${res.group.share_code} created!`);
+      router.push(`/group/${encodeURIComponent(res.group.share_code)}`);
+    } catch (err) {
+      showToast(handleApiError(err, 'Could not start group order.'), 'error');
+    } finally {
+      setStartingGroup(false);
+    }
+  }
 
   if (!cart || cart.items.length === 0) {
     return (
@@ -85,7 +109,18 @@ function CartPageContent() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {cart.restaurant_id && cart.restaurant_is_open !== false && (
+            <button
+              type="button"
+              disabled={startingGroup || cartBusy}
+              onClick={() => void handleStartGroupOrder()}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#FFEFE6] hover:bg-[#F36B43] border border-[#F3D2BE] hover:border-[#F36B43] px-4 py-2 text-xs font-semibold text-[#D94E26] hover:text-white transition-colors disabled:opacity-50"
+            >
+              <Users className="w-3.5 h-3.5" />
+              {startingGroup ? 'Creating link...' : 'Invite Friends (Group Order)'}
+            </button>
+          )}
           {cart.restaurant_id && (
             <Link
               href={`/restaurants/${encodeURIComponent(cart.restaurant_id)}/menu`}

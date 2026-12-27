@@ -13,6 +13,8 @@ import { createCartRouter } from './modules/cart/cart.routes.js';
 import { CartService } from './modules/cart/cart.service.js';
 import { createCatalogRouter } from './modules/catalog/catalog.routes.js';
 import { CatalogService } from './modules/catalog/catalog.service.js';
+import { createGroupOrderRouter } from './modules/group-orders/group-order.routes.js';
+import { GroupOrderService } from './modules/group-orders/group-order.service.js';
 import { createOrderRouter } from './modules/orders/order.routes.js';
 import { OrderService } from './modules/orders/order.service.js';
 import { createProfileRouter } from './modules/profile/profile.routes.js';
@@ -31,6 +33,7 @@ export interface AppServices {
   catalogService: CatalogService;
   cartService: CartService;
   orderService: OrderService;
+  groupOrderService: GroupOrderService;
   orderSimulator: OrderSimulator;
   guardrailAudit: GuardrailAuditLog;
 }
@@ -77,6 +80,12 @@ export function createAppWithServices(options: CreateAppOptions): {
   const cartService = new CartService(options.db, guardrailAudit);
   const orderSimulator = new OrderSimulator(options.db, options.orderSimulatorStepSeconds ?? 15);
   const orderService = new OrderService(options.db, cartService, orderSimulator, guardrailAudit);
+  const groupOrderService = new GroupOrderService(
+    options.db,
+    cartService,
+    orderSimulator,
+    guardrailAudit,
+  );
 
   const requireAuth = createAuthMiddleware(authService, options.jwtSecret);
   const optionalAuth = createOptionalAuthMiddleware(authService, options.jwtSecret);
@@ -96,6 +105,7 @@ export function createAppWithServices(options: CreateAppOptions): {
 
   app.use('/api', createAuthRouter(authService));
   app.use('/api', optionalAuth, createCatalogRouter(catalogService));
+  app.use('/api', createGroupOrderRouter(groupOrderService, requireAuth, optionalAuth));
   app.use('/api', requireAuth, createProfileRouter(authService));
   app.use('/api', requireAuth, createCartRouter(cartService));
   app.use('/api', requireAuth, createOrderRouter(orderService, orderSimulator));
@@ -117,6 +127,7 @@ export function createAppWithServices(options: CreateAppOptions): {
       catalogService,
       cartService,
       orderService,
+      groupOrderService,
       orderSimulator,
       guardrailAudit,
     },

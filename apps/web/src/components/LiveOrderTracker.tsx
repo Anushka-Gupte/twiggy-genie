@@ -6,15 +6,16 @@ import {
   type OrderStatus,
   type OrderView,
 } from '@twiggy/shared';
-import { CheckCircle2, Clock, MapPin, Package, Truck, XCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { CheckCircle2, Clock, Loader2, MapPin, Package, Truck, XCircle } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { cancelUserOrder, getOrderStreamUrl } from '@/lib/api-client';
 
 interface LiveOrderTrackerProps {
   orderId: string;
   token: string;
   initialOrder?: OrderView;
-  onOrderChanged?: () => void;
+  syncing?: boolean;
+  onOrderChanged?: (updated?: OrderView) => void;
 }
 
 const STEP_LABELS: Record<string, string> = {
@@ -29,11 +30,14 @@ export function LiveOrderTracker({
   orderId,
   token,
   initialOrder,
+  syncing = false,
   onOrderChanged,
 }: LiveOrderTrackerProps) {
   const [order, setOrder] = useState<OrderView | null>(initialOrder ?? null);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const onOrderChangedRef = useRef(onOrderChanged);
+  onOrderChangedRef.current = onOrderChanged;
 
   useEffect(() => {
     const url = getOrderStreamUrl(orderId, token);
@@ -43,6 +47,7 @@ export function LiveOrderTracker({
       try {
         const snapshot = JSON.parse((evt as MessageEvent).data) as OrderView;
         setOrder(snapshot);
+        onOrderChangedRef.current?.(snapshot);
       } catch {
         // Ignore malformed snapshot
       }
@@ -57,7 +62,7 @@ export function LiveOrderTracker({
         };
         setOrder((prev) => {
           if (!prev) return prev;
-          return {
+          const next: OrderView = {
             ...prev,
             status: update.status,
             updated_at: update.timestamp,
@@ -66,8 +71,9 @@ export function LiveOrderTracker({
               { status: update.status, note: update.note, created_at: update.timestamp },
             ],
           };
+          queueMicrotask(() => onOrderChangedRef.current?.(next));
+          return next;
         });
-        onOrderChanged?.();
       } catch {
         // Ignore malformed event
       }
@@ -80,15 +86,19 @@ export function LiveOrderTracker({
     return () => {
       es.close();
     };
-  }, [orderId, token, onOrderChanged]);
+  }, [orderId, token]);
 
   async function handleCancel() {
     setCancelling(true);
     setError(null);
     try {
       await cancelUserOrder(token, orderId, 'Cancelled from Genie tracker');
-      setOrder((prev) => (prev ? { ...prev, status: 'CANCELLED' } : prev));
-      onOrderChanged?.();
+      setOrder((prev) => {
+        if (!prev) return prev;
+        const next: OrderView = { ...prev, status: 'CANCELLED' };
+        queueMicrotask(() => onOrderChangedRef.current?.(next));
+        return next;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to cancel order.');
     } finally {
@@ -98,8 +108,11 @@ export function LiveOrderTracker({
 
   if (!order) {
     return (
-      <div className="rounded-xl border border-orange-200 bg-orange-50/50 p-3 text-xs text-stone-600">
-        Connecting to live order stream for <span className="font-mono">{orderId}</span>...
+      <div className="rounded-xl border border-orange-200 bg-orange-50/50 p-4 flex items-center gap-2.5 text-xs text-stone-600">
+        <Loader2 className="w-4 h-4 animate-spin text-[#F36B43] shrink-0" />
+        <span>
+          Connecting to live order stream for <span className="font-mono">{orderId}</span>...
+        </span>
       </div>
     );
   }
@@ -128,6 +141,12 @@ export function LiveOrderTracker({
               {order.status.replaceAll('_', ' ')}
             </span>
             <span className="text-[11px] text-stone-400 font-mono">{order.order_id.slice(0, 14)}</span>
+            {syncing && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F36B43]">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                Updating...
+              </span>
+            )}
           </div>
           <h4 className="text-sm font-bold text-stone-900 mt-1">{order.restaurant_name}</h4>
           <div className="flex items-center gap-3 text-xs text-stone-500 mt-0.5">

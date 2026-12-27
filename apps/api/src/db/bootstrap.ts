@@ -137,4 +137,46 @@ CREATE TABLE IF NOT EXISTS order_events (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS order_events_order_created_idx ON order_events (order_id, created_at);
+
+CREATE TABLE IF NOT EXISTS group_orders (
+  id TEXT PRIMARY KEY,
+  share_code TEXT NOT NULL,
+  title TEXT NOT NULL,
+  host_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  host_name TEXT NOT NULL,
+  restaurant_id TEXT NOT NULL REFERENCES restaurants(id) ON DELETE RESTRICT,
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  delivery_address TEXT NOT NULL,
+  placed_order_id TEXT REFERENCES orders(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS group_orders_share_code_unique_idx ON group_orders (share_code);
+CREATE INDEX IF NOT EXISTS group_orders_host_created_idx ON group_orders (host_user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS group_order_participants (
+  id TEXT PRIMARY KEY,
+  group_order_id TEXT NOT NULL REFERENCES group_orders(id) ON DELETE CASCADE,
+  participant_token TEXT NOT NULL,
+  name TEXT NOT NULL,
+  diet TEXT NOT NULL DEFAULT 'veg',
+  allergens JSONB NOT NULL DEFAULT '[]'::jsonb,
+  is_host BOOLEAN NOT NULL DEFAULT FALSE,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS group_participants_token_unique_idx ON group_order_participants (participant_token);
+CREATE INDEX IF NOT EXISTS group_participants_group_idx ON group_order_participants (group_order_id);
+
+CREATE TABLE IF NOT EXISTS group_order_items (
+  id TEXT PRIMARY KEY,
+  group_order_id TEXT NOT NULL REFERENCES group_orders(id) ON DELETE CASCADE,
+  participant_id TEXT NOT NULL REFERENCES group_order_participants(id) ON DELETE CASCADE,
+  dish_id TEXT NOT NULL REFERENCES dishes(id) ON DELETE CASCADE,
+  quantity INTEGER NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS group_items_unique_idx ON group_order_items (group_order_id, participant_id, dish_id);
+CREATE INDEX IF NOT EXISTS group_items_group_idx ON group_order_items (group_order_id);
 `;

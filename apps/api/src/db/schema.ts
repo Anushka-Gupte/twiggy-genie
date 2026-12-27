@@ -9,7 +9,7 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import type { DietType, OrderStatus, VegType } from '@twiggy/shared';
+import type { DietType, GroupOrderStatus, OrderStatus, VegType } from '@twiggy/shared';
 
 export const users = pgTable(
   'users',
@@ -203,4 +203,79 @@ export const orderEvents = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index('order_events_order_created_idx').on(table.orderId, table.createdAt)],
+);
+
+export const groupOrders = pgTable(
+  'group_orders',
+  {
+    id: text('id').primaryKey(),
+    shareCode: text('share_code').notNull(),
+    title: text('title').notNull(),
+    hostUserId: text('host_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    hostName: text('host_name').notNull(),
+    restaurantId: text('restaurant_id')
+      .notNull()
+      .references(() => restaurants.id, { onDelete: 'restrict' }),
+    status: text('status').$type<GroupOrderStatus>().notNull().default('OPEN'),
+    deliveryAddress: text('delivery_address').notNull(),
+    placedOrderId: text('placed_order_id').references(() => orders.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('group_orders_share_code_unique_idx').on(table.shareCode),
+    index('group_orders_host_created_idx').on(table.hostUserId, table.createdAt),
+  ],
+);
+
+export const groupOrderParticipants = pgTable(
+  'group_order_participants',
+  {
+    id: text('id').primaryKey(),
+    groupOrderId: text('group_order_id')
+      .notNull()
+      .references(() => groupOrders.id, { onDelete: 'cascade' }),
+    participantToken: text('participant_token').notNull(),
+    name: text('name').notNull(),
+    diet: text('diet').$type<DietType>().notNull().default('veg'),
+    allergens: jsonb('allergens').$type<string[]>().notNull().default([]),
+    isHost: boolean('is_host').notNull().default(false),
+    userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('group_participants_token_unique_idx').on(table.participantToken),
+    index('group_participants_group_idx').on(table.groupOrderId),
+  ],
+);
+
+export const groupOrderItems = pgTable(
+  'group_order_items',
+  {
+    id: text('id').primaryKey(),
+    groupOrderId: text('group_order_id')
+      .notNull()
+      .references(() => groupOrders.id, { onDelete: 'cascade' }),
+    participantId: text('participant_id')
+      .notNull()
+      .references(() => groupOrderParticipants.id, { onDelete: 'cascade' }),
+    dishId: text('dish_id')
+      .notNull()
+      .references(() => dishes.id, { onDelete: 'cascade' }),
+    quantity: integer('quantity').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('group_items_unique_idx').on(
+      table.groupOrderId,
+      table.participantId,
+      table.dishId,
+    ),
+    index('group_items_group_idx').on(table.groupOrderId),
+  ],
 );

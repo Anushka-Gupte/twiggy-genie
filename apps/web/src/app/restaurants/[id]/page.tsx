@@ -10,10 +10,11 @@ import {
   ShieldCheck,
   Sparkles,
   Star,
+  Users,
   UtensilsCrossed,
 } from 'lucide-react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DishGroupCard } from '@/components/FoodCards';
 import {
@@ -23,11 +24,12 @@ import {
 } from '@/components/NavigationChrome';
 import { SafeFoodImage } from '@/components/SafeFoodImage';
 import { useApp } from '@/context/AppContext';
-import { ApiClientError, fetchRestaurantMenu } from '@/lib/api-client';
+import { ApiClientError, createGroupOrder, fetchRestaurantMenu } from '@/lib/api-client';
 import { groupDishesByVariant } from '@/lib/dish-grouping';
 import { getRestaurantImage } from '@/lib/food-images';
 
 export default function RestaurantDetailsPage() {
+  const router = useRouter();
   const params = useParams<{ id: string }>();
   const restaurantId = decodeURIComponent(params.id || '');
   const {
@@ -40,6 +42,7 @@ export default function RestaurantDetailsPage() {
     updateCartQty,
     toggleFavouriteRestaurant,
     toggleFavouriteDish,
+    showToast,
     handleApiError,
   } = useApp();
 
@@ -47,6 +50,28 @@ export default function RestaurantDetailsPage() {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [startingGroup, setStartingGroup] = useState(false);
+
+  async function handleStartGroupOrder() {
+    if (!token) {
+      showToast('Sign in to start a shareable group order');
+      router.push(`/login?redirect=${encodeURIComponent(`/restaurants/${encodeURIComponent(restaurantId)}`)}`);
+      return;
+    }
+    setStartingGroup(true);
+    try {
+      const res = await createGroupOrder(token, {
+        restaurant_id: restaurantId,
+        import_host_cart: true,
+      });
+      showToast(`Group order ${res.group.share_code} created!`);
+      router.push(`/group/${encodeURIComponent(res.group.share_code)}`);
+    } catch (err) {
+      showToast(handleApiError(err, 'Could not start group order.'), 'error');
+    } finally {
+      setStartingGroup(false);
+    }
+  }
 
   const loadDetails = useCallback(() => {
     let cancelled = false;
@@ -231,6 +256,17 @@ export default function RestaurantDetailsPage() {
             >
               <Sparkles className="w-3.5 h-3.5 text-[#F5B942]" /> Ask Genie
             </Link>
+            {r.is_open && (
+              <button
+                type="button"
+                disabled={startingGroup}
+                onClick={() => void handleStartGroupOrder()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 text-white px-4 py-2.5 text-xs font-semibold transition-colors disabled:opacity-60"
+              >
+                <Users className="w-3.5 h-3.5 text-[#F36B43]" />
+                {startingGroup ? 'Starting...' : 'Group Order'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>

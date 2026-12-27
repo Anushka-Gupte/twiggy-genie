@@ -1,9 +1,15 @@
 import { createAppWithServices } from './app.js';
 import { loadEnv } from './config/env.js';
+import { SCHEMA_DDL } from './db/bootstrap.js';
 import { createDatabase } from './db/client.js';
 
 const env = loadEnv();
 const { db, pool } = createDatabase(env.DATABASE_URL);
+
+// Ensure any newly added tables (e.g., group_orders) exist idempotently on boot
+await pool.query(SCHEMA_DDL).catch((err) => {
+  console.warn('[Twiggy API] Schema bootstrap warning:', err instanceof Error ? err.message : err);
+});
 
 const { app, services } = createAppWithServices({
   db,
