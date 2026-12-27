@@ -16,6 +16,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { useApp } from '@/context/AppContext';
+import { FloatingOrderTracker } from './FloatingOrderTracker';
 import { TwiggyLogoMark } from './TwiggyLogo';
 
 const PRIMARY_NAV = [
@@ -307,6 +308,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     <div className="min-h-screen bg-[#FFF8F1] text-[#252525]">
       {!hideTopNav && <TopNav />}
       {children}
+      <FloatingOrderTracker />
     </div>
   );
 }
