@@ -6,6 +6,8 @@ import {
   ArrowUp,
   CakeSlice,
   Clock,
+  CloudRain,
+  CloudSun,
   Flame,
   IndianRupee,
   Languages,
@@ -19,6 +21,7 @@ import {
   Salad,
   ShieldCheck,
   ShoppingBag,
+  Snowflake,
   Sun,
   Volume2,
   VolumeX,
@@ -42,6 +45,15 @@ import { ToolCallTrace } from '@/components/ToolCallTrace';
 import { TwiggyLogoMark } from '@/components/TwiggyLogo';
 import { useApp } from '@/context/AppContext';
 import { getTimeOfDayMealContext } from '@/lib/time-of-day';
+import { useCityWeather } from '@/lib/use-city-weather';
+import { getWeatherMealContext, type WeatherMood } from '@/lib/weather';
+
+function GenieWeatherIcon({ mood, className }: { mood: WeatherMood; className?: string }) {
+  if (mood === 'rainy') return <CloudRain className={className} aria-hidden="true" />;
+  if (mood === 'hot') return <Sun className={className} aria-hidden="true" />;
+  if (mood === 'cool') return <Snowflake className={className} aria-hidden="true" />;
+  return <CloudSun className={className} aria-hidden="true" />;
+}
 
 const WELCOME_SUGGESTIONS = [
   {
@@ -136,6 +148,11 @@ function GenieChatWorkspace() {
   const activeToken = token || '';
   const activeProfile = profile!;
   const timeOfDay = useMemo(() => getTimeOfDayMealContext(), []);
+  const cityWeather = useCityWeather(activeProfile.city);
+  const weatherContext = useMemo(
+    () => (cityWeather ? getWeatherMealContext(cityWeather) : null),
+    [cityWeather],
+  );
   const speakTextRef = useRef<(text: string) => void>(() => {});
 
   const {
@@ -383,8 +400,20 @@ function GenieChatWorkspace() {
                   preview every order before you confirm.
                 </p>
 
-                {/* Suggestion Chips (Core + Time-of-Day + Hinglish) */}
+                {/* Suggestion Chips (Core + Weather + Time-of-Day + Hinglish) */}
                 <div className="w-full max-w-xl flex flex-wrap items-center justify-center gap-2.5">
+                  {cityWeather && weatherContext?.quickChips[0] && (
+                    <button
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={() => sendMessageText(weatherContext.quickChips[0]!.prompt)}
+                      className="inline-flex items-center gap-2 rounded-full bg-[#FFEFE6] hover:bg-[#F36B43] border border-[#F3D2BE] hover:border-[#F36B43] px-4 py-2.5 text-xs sm:text-[13px] font-semibold text-[#D94E26] hover:text-white shadow-[0_2px_8px_rgba(37,37,37,0.03)] transition-all disabled:opacity-50"
+                    >
+                      <GenieWeatherIcon mood={cityWeather.mood} className="w-3.5 h-3.5" />
+                      {Math.round(cityWeather.temperatureC)}°C · {weatherContext.quickChips[0].label}
+                    </button>
+                  )}
+
                   {timeOfDay.quickChips[0] && (
                     <button
                       type="button"

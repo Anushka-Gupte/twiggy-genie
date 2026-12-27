@@ -3,6 +3,7 @@ import { convertToCoreMessages, generateText, streamText, type Message } from 'a
 import { createLanguageModel, resolveProviderOrder } from '@/lib/llm';
 import { createMcpToolBridge } from '@/lib/mcp-tools';
 import { buildGenieSystemPrompt } from '@/lib/prompt';
+import { fetchLiveCityWeather, formatWeatherForPrompt } from '@/lib/weather';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -145,10 +146,13 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
-  const system = buildGenieSystemPrompt(userContext.profile, userContext.pastOrders);
   let mcpBridge: Awaited<ReturnType<typeof createMcpToolBridge>>;
+  let weatherSnapshot: Awaited<ReturnType<typeof fetchLiveCityWeather>> = null;
   try {
-    mcpBridge = await createMcpToolBridge(MCP_SERVER_URL, bearerToken);
+    [mcpBridge, weatherSnapshot] = await Promise.all([
+      createMcpToolBridge(MCP_SERVER_URL, bearerToken),
+      fetchLiveCityWeather(userContext.profile.city).catch(() => null),
+    ]);
   } catch (err) {
     console.error('Failed to connect to Twiggy MCP server:', err);
     return Response.json(
@@ -161,6 +165,12 @@ export async function POST(req: Request): Promise<Response> {
       { status: 502 },
     );
   }
+
+  const system = buildGenieSystemPrompt(
+    userContext.profile,
+    userContext.pastOrders,
+    formatWeatherForPrompt(weatherSnapshot),
+  );
 
   const providerErrors: string[] = [];
   const encoder = new TextEncoder();

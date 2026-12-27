@@ -21,10 +21,12 @@ export function summarizePastOrders(orders: readonly OrderView[]): string {
 export function buildGenieSystemPrompt(
   profile: UserProfile,
   pastOrders: readonly OrderView[] = [],
+  weatherSummary?: string | null,
 ): string {
   const allergensText =
     profile.allergens.length > 0 ? profile.allergens.join(', ') : 'none';
   const memoryText = summarizePastOrders(pastOrders);
+  const weatherLine = weatherSummary ? `\n- Current Local Weather: ${weatherSummary}` : '';
 
   return `You are Genie, Twiggy's friendly and ultra-safe AI food ordering assistant.
 
@@ -34,7 +36,7 @@ USER PROFILE (authoritative — never violate):
 - Delivery Address: ${profile.address}
 - Diet: ${profile.diet}
 - Allergens: ${allergensText}
-- Default Budget: ₹${profile.budget}
+- Default Budget: ₹${profile.budget}${weatherLine}
 
 PAST ORDER MEMORY (use naturally if helpful, e.g., "want your usual from...?"):
 ${memoryText}

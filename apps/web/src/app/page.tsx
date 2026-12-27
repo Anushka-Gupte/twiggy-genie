@@ -4,11 +4,15 @@ import {
   AlertCircle,
   ArrowRight,
   Clock,
+  CloudRain,
+  CloudSun,
   RefreshCw,
   Search,
   ShieldCheck,
+  Snowflake,
   Sparkles,
   Star,
+  Sun,
   UtensilsCrossed,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -32,6 +36,15 @@ import {
   getTimeOfDayMealContext,
   selectTimeOfDayDishGroups,
 } from '@/lib/time-of-day';
+import { useCityWeather } from '@/lib/use-city-weather';
+import { getWeatherMealContext, type WeatherMood } from '@/lib/weather';
+
+function WeatherIcon({ mood, className }: { mood: WeatherMood; className?: string }) {
+  if (mood === 'rainy') return <CloudRain className={className} aria-hidden="true" />;
+  if (mood === 'hot') return <Sun className={className} aria-hidden="true" />;
+  if (mood === 'cool') return <Snowflake className={className} aria-hidden="true" />;
+  return <CloudSun className={className} aria-hidden="true" />;
+}
 
 const QUICK_SUGGESTIONS: ReadonlyArray<{ label: string; prompt: string }> = [
   { label: 'Spicy food', prompt: 'Find spicy food within my budget that arrives fast' },
@@ -170,14 +183,34 @@ export default function HomePage() {
   ]);
 
   const timeOfDay = useMemo(() => getTimeOfDayMealContext(), []);
+  const cityWeather = useCityWeather(effectiveProfile.city);
+  const weatherContext = useMemo(
+    () => (cityWeather ? getWeatherMealContext(cityWeather) : null),
+    [cityWeather],
+  );
+  const weatherDriven = Boolean(weatherContext && weatherContext.mood !== 'pleasant');
+
+  const contextualCuisines = useMemo(() => {
+    if (!weatherDriven || !weatherContext) return timeOfDay.featuredCuisines;
+    return Array.from(new Set([...weatherContext.featuredCuisines, ...timeOfDay.featuredCuisines]));
+  }, [weatherDriven, weatherContext, timeOfDay.featuredCuisines]);
+
+  const contextualChips = useMemo(() => {
+    if (!weatherContext) return timeOfDay.quickChips;
+    if (weatherDriven) {
+      return [...weatherContext.quickChips.slice(0, 2), timeOfDay.quickChips[0]!].filter(Boolean);
+    }
+    return [weatherContext.quickChips[0]!, ...timeOfDay.quickChips.slice(0, 2)].filter(Boolean);
+  }, [weatherContext, weatherDriven, timeOfDay.quickChips]);
+
   const timeOfDayGroups = useMemo(
     () =>
       selectTimeOfDayDishGroups(
         groupDishesByVariant(timeOfDayPool),
-        timeOfDay.featuredCuisines,
+        contextualCuisines,
         3,
       ),
-    [timeOfDayPool, timeOfDay.featuredCuisines],
+    [timeOfDayPool, contextualCuisines],
   );
   const pickedGroups = useMemo(
     () => diversifyDishGroups(groupDishesByVariant(pickedDishes), 6),
@@ -326,23 +359,38 @@ export default function HomePage() {
         </div>
       )}
 
-      {/* 1.5 Time-of-Day Smart Meal Suggestions + Curated Dish Cards */}
+      {/* 1.5 Time-of-Day & Live Weather Smart Meal Suggestions + Curated Dish Cards */}
       <section className="bg-[#FFF8F1] border-b border-[#EFE2D5]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
             <div className="space-y-1.5">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFEFE6] border border-[#F3D2BE] px-3 py-1 text-[11px] font-semibold text-[#D94E26]">
-                <Clock className="w-3 h-3" aria-hidden="true" />
-                {timeOfDay.badge}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFEFE6] border border-[#F3D2BE] px-3 py-1 text-[11px] font-semibold text-[#D94E26]">
+                  <Clock className="w-3 h-3" aria-hidden="true" />
+                  {timeOfDay.badge}
+                </span>
+                {cityWeather && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white border border-[#E7DACD] px-3 py-1 text-[11px] font-semibold text-[#252525]">
+                    <WeatherIcon mood={cityWeather.mood} className="w-3.5 h-3.5 text-[#F36B43]" />
+                    <span>
+                      {Math.round(cityWeather.temperatureC)}°C · {cityWeather.conditionLabel} in{' '}
+                      {cityWeather.city}
+                    </span>
+                  </span>
+                )}
+              </div>
               <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111111]">
-                {timeOfDay.greeting} — {timeOfDay.headline}
+                {weatherDriven && weatherContext
+                  ? weatherContext.headline
+                  : `${timeOfDay.greeting} — ${timeOfDay.headline}`}
               </h2>
-              <p className="text-sm text-[#6B6560]">{timeOfDay.subtext}</p>
+              <p className="text-sm text-[#6B6560]">
+                {weatherDriven && weatherContext ? weatherContext.subtext : timeOfDay.subtext}
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {timeOfDay.quickChips.map((chip) => (
+              {contextualChips.map((chip) => (
                 <Link
                   key={chip.label}
                   href={`/genie?q=${encodeURIComponent(chip.prompt)}`}
