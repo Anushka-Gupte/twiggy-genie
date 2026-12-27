@@ -7,7 +7,6 @@ import { useState } from 'react';
 import { TwiggyLogoMark } from '../TwiggyLogo';
 
 interface LandingHeroProps {
-  cartItemCount: number;
   onScrollToDiscover: () => void;
 }
 
@@ -18,7 +17,7 @@ const QUICK_PROMPTS = [
   'Healthy options',
 ];
 
-export function LandingHero({ cartItemCount, onScrollToDiscover }: LandingHeroProps) {
+export function LandingHero({ onScrollToDiscover }: LandingHeroProps) {
   const router = useRouter();
   const [craving, setCraving] = useState('');
 
@@ -115,12 +114,6 @@ export function LandingHero({ cartItemCount, onScrollToDiscover }: LandingHeroPr
           </nav>
 
           <div className="flex items-center gap-3 sm:gap-4 text-sm">
-            <Link
-              href="/cart"
-              className="text-[#57534E] hover:text-[#111111] font-medium transition-colors"
-            >
-              Cart ({cartItemCount})
-            </Link>
             <Link
               href="/login"
               className="rounded-full bg-[#252525] hover:bg-[#F36B43] text-white px-5 py-1.5 text-sm font-semibold shadow-xs transition-colors"

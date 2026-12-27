@@ -70,7 +70,6 @@ export default function HomePage() {
     isAuthenticated,
     bootstrapping,
     effectiveProfile,
-    cartData,
     cartQtyByDish,
     favouriteRestaurantIds,
     favouriteDishIds,
@@ -241,7 +240,6 @@ export default function HomePage() {
       {/* 1. Public Landing Hero (guests) OR Personalized Dashboard Hero (authenticated) */}
       {!isAuthenticated ? (
         <LandingHero
-          cartItemCount={cartData?.cart.item_count ?? 0}
           onScrollToDiscover={() => {
             document.getElementById('discover-cuisines')?.scrollIntoView({ behavior: 'smooth' });
           }}

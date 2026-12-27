@@ -144,30 +144,30 @@ export function TopNav() {
               <Heart className="w-3.5 h-3.5" aria-hidden="true" />
             </Link>
 
-            <Link
-              href="/cart"
-              aria-current={isCartRoute ? 'page' : undefined}
-              className={`relative inline-flex items-center gap-1.5 rounded-full px-2 sm:px-3 py-1.5 text-xs font-semibold transition-colors ${
-                isCartRoute
-                  ? 'bg-[#FFEFE6] text-[#F36B43]'
-                  : 'text-[#252525] hover:bg-[#F4E9DC]/70'
-              }`}
-            >
-              <ShoppingBag className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Cart</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
-                  cartItemCount > 0
-                    ? 'bg-[#F36B43] text-white'
-                    : 'bg-[#EFE3D7] text-[#6B6560]'
-                }`}
-              >
-                {cartItemCount}
-              </span>
-            </Link>
-
             {isAuthenticated ? (
               <>
+                <Link
+                  href="/cart"
+                  aria-current={isCartRoute ? 'page' : undefined}
+                  className={`relative inline-flex items-center gap-1.5 rounded-full px-2 sm:px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    isCartRoute
+                      ? 'bg-[#FFEFE6] text-[#F36B43]'
+                      : 'text-[#252525] hover:bg-[#F4E9DC]/70'
+                  }`}
+                >
+                  <ShoppingBag className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">Cart</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
+                      cartItemCount > 0
+                        ? 'bg-[#F36B43] text-white'
+                        : 'bg-[#EFE3D7] text-[#6B6560]'
+                    }`}
+                  >
+                    {cartItemCount}
+                  </span>
+                </Link>
+
                 <Link
                   href="/profile"
                   aria-current={isProfileRoute ? 'page' : undefined}
