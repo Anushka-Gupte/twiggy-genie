@@ -10,6 +10,7 @@ import type {
   OrderView,
   PlaceOrderOutput,
   PreviewOrderOutput,
+  SavedAddress,
   SearchRestaurantsOutput,
   TrackOrderOutput,
   UserProfile,
@@ -225,6 +226,8 @@ export async function patchProfile(
     diet: DietType;
     allergens: string[];
     budget: number;
+    avatar_url: string | null;
+    saved_addresses: SavedAddress[];
   }>,
 ): Promise<UserProfile> {
   const res = await apiFetch<{ profile: UserProfile }>('/api/profile', {
@@ -234,6 +237,43 @@ export async function patchProfile(
   });
   clearApiReadCache();
   return res.profile;
+}
+
+export interface ServerFavouritesResponse {
+  restaurant_ids: string[];
+  dish_ids: string[];
+  restaurants: SearchRestaurantsOutput['restaurants'];
+  dishes: DiscoverDishItem[];
+}
+
+export async function fetchUserFavourites(token: string): Promise<ServerFavouritesResponse> {
+  return apiFetch<ServerFavouritesResponse>('/api/profile/favourites', { token });
+}
+
+export async function toggleUserFavourite(
+  token: string,
+  kind: 'restaurant' | 'dish',
+  id: string,
+): Promise<{ saved: boolean; restaurant_ids: string[]; dish_ids: string[] }> {
+  return apiFetch<{ saved: boolean; restaurant_ids: string[]; dish_ids: string[] }>(
+    '/api/profile/favourites/toggle',
+    {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ kind, id }),
+    },
+  );
+}
+
+export async function syncUserFavourites(
+  token: string,
+  payload: { restaurant_ids?: string[]; dish_ids?: string[] },
+): Promise<{ restaurant_ids: string[]; dish_ids: string[] }> {
+  return apiFetch<{ restaurant_ids: string[]; dish_ids: string[] }>('/api/profile/favourites', {
+    method: 'PUT',
+    token,
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function fetchCuisines(

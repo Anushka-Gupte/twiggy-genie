@@ -23,8 +23,16 @@ CREATE TABLE IF NOT EXISTS user_profiles (
   diet TEXT NOT NULL DEFAULT 'veg',
   allergens JSONB NOT NULL DEFAULT '[]'::jsonb,
   budget INTEGER NOT NULL DEFAULT 500,
+  avatar_url TEXT,
+  saved_addresses JSONB NOT NULL DEFAULT '[]'::jsonb,
+  favourite_restaurant_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  favourite_dish_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS saved_addresses JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS favourite_restaurant_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS favourite_dish_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE TABLE IF NOT EXISTS restaurants (
   id TEXT PRIMARY KEY,

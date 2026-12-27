@@ -180,4 +180,84 @@ describe('Phase 1: Auth, Profile, Eval Token & Idempotent Seed', () => {
     expect(user1Profile.body.profile.diet).toBe('jain');
     expect(user1Profile.body.profile.budget).toBe(600);
   });
+
+  it('persists profile photo, saved addresses, and live hydrated favourites in Postgres with per-user isolation', async () => {
+    const tokenA = (
+      await request(app)
+        .post('/api/eval/token')
+        .send({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 })
+    ).body.token as string;
+    const tokenB = (
+      await request(app)
+        .post('/api/eval/token')
+        .send({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 })
+    ).body.token as string;
+
+    const validDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+    // Invalid avatar URL rejected with 400
+    const badAvatar = await request(app)
+      .patch('/api/profile')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ avatar_url: 'javascript:alert(1)' });
+    expect(badAvatar.status).toBe(400);
+
+    // Valid avatar + extra saved addresses persist across fresh GET /api/profile
+    const patchRes = await request(app)
+      .patch('/api/profile')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        avatar_url: validDataUrl,
+        saved_addresses: [
+          { id: 'addr_office', label: 'Office', address: '42 MG Road, Bengaluru', city: 'Bengaluru' },
+        ],
+      });
+    expect(patchRes.status).toBe(200);
+    expect(patchRes.body.profile.avatar_url).toBe(validDataUrl);
+    expect(patchRes.body.profile.saved_addresses).toHaveLength(1);
+
+    const fetchedA = await request(app)
+      .get('/api/profile')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(fetchedA.body.profile.avatar_url).toBe(validDataUrl);
+    expect(fetchedA.body.profile.saved_addresses[0].label).toBe('Office');
+
+    // Toggle favourite restaurant & dish -> hydrated live from Postgres
+    const favRestRes = await request(app)
+      .post('/api/profile/favourites/toggle')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ kind: 'restaurant', id: 'R001' });
+    expect(favRestRes.status).toBe(200);
+    expect(favRestRes.body.saved).toBe(true);
+
+    const favDishRes = await request(app)
+      .post('/api/profile/favourites/toggle')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ kind: 'dish', id: 'D0001' });
+    expect(favDishRes.status).toBe(200);
+    expect(favDishRes.body.saved).toBe(true);
+
+    const getFavsA = await request(app)
+      .get('/api/profile/favourites')
+      .set('Authorization', `Bearer ${tokenA}`);
+    expect(getFavsA.status).toBe(200);
+    expect(getFavsA.body.restaurants).toHaveLength(1);
+    expect(getFavsA.body.restaurants[0].id).toBe('R001');
+    expect(getFavsA.body.dishes).toHaveLength(1);
+    expect(getFavsA.body.dishes[0].id).toBe('D0001');
+
+    // Strict per-user isolation: User B has 0 favourites and null avatar
+    const getFavsB = await request(app)
+      .get('/api/profile/favourites')
+      .set('Authorization', `Bearer ${tokenB}`);
+    expect(getFavsB.body.restaurants).toHaveLength(0);
+    expect(getFavsB.body.dishes).toHaveLength(0);
+
+    const fetchedB = await request(app)
+      .get('/api/profile')
+      .set('Authorization', `Bearer ${tokenB}`);
+    expect(fetchedB.body.profile.avatar_url).toBeNull();
+    expect(fetchedB.body.profile.saved_addresses).toEqual([]);
+  });
 });

@@ -4,6 +4,7 @@ import {
   getCityCentroid,
   normalizeCity,
   type OrderView,
+  type SavedAddress,
   type UserProfile,
   type ViewCartOutput,
 } from '@twiggy/shared';
@@ -27,8 +28,11 @@ import {
   fetchCart,
   fetchOrders,
   fetchProfile,
+  fetchUserFavourites,
   patchProfile,
   setApiReadCacheScope,
+  syncUserFavourites,
+  toggleUserFavourite,
   updateCartQuantity,
 } from '@/lib/api-client';
 import type { DishCardData, RestaurantCardData } from '@/components/FoodCards';
@@ -251,6 +255,87 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [token, handleLogout],
   );
 
+  const hydrateUserPersistedExtras = useCallback(
+    async (activeToken: string, userProfile: UserProfile) => {
+      // 1. Profile photo: prefer Neon Postgres, auto-migrate legacy localStorage photo once if present
+      const dbAvatar = userProfile.avatar_url ?? null;
+      const legacyAvatar = loadProfilePhoto(userProfile.user_id);
+      if (dbAvatar) {
+        setProfilePhoto(dbAvatar);
+      } else if (legacyAvatar) {
+        setProfilePhoto(legacyAvatar);
+        void patchProfile(activeToken, { avatar_url: legacyAvatar })
+          .then((updated) => {
+            setProfileState(updated);
+            window.localStorage.removeItem(`twiggy_avatar_${userProfile.user_id}`);
+          })
+          .catch(() => {});
+      } else {
+        setProfilePhoto(null);
+      }
+
+      // 2. Saved addresses: prefer Neon Postgres, auto-migrate legacy localStorage entries once if present
+      const dbAddrs = Array.isArray(userProfile.saved_addresses)
+        ? userProfile.saved_addresses
+        : [];
+      const legacyAddrs = loadSavedAddresses(userProfile.user_id);
+      if (dbAddrs.length > 0) {
+        setSavedAddresses(dbAddrs);
+      } else if (legacyAddrs.length > 0) {
+        const sanitizedLegacy: SavedAddress[] = legacyAddrs.map((a) => ({
+          id: a.id,
+          label: a.label,
+          address: a.address,
+          city: normalizeCity(a.city) ?? userProfile.city,
+        }));
+        setSavedAddresses(sanitizedLegacy);
+        void patchProfile(activeToken, { saved_addresses: sanitizedLegacy })
+          .then((updated) => {
+            setProfileState(updated);
+            window.localStorage.removeItem(`twiggy_addrs_${userProfile.user_id}`);
+          })
+          .catch(() => {});
+      } else {
+        setSavedAddresses([]);
+      }
+
+      // 3. Favourites: hydrate live from Neon Postgres, auto-migrating legacy localStorage once if DB is empty
+      try {
+        const serverFavs = await fetchUserFavourites(activeToken);
+        const legacyFavs = loadFavourites(userProfile.user_id);
+        if (
+          serverFavs.restaurants.length === 0 &&
+          serverFavs.dishes.length === 0 &&
+          (legacyFavs.restaurants.length > 0 || legacyFavs.dishes.length > 0)
+        ) {
+          setFavourites(legacyFavs);
+          void syncUserFavourites(activeToken, {
+            restaurant_ids: legacyFavs.restaurants.map((r) => r.id),
+            dish_ids: legacyFavs.dishes.map((d) => d.id),
+          })
+            .then(() => fetchUserFavourites(activeToken))
+            .then((rehydrated) => {
+              setFavourites({
+                restaurants: rehydrated.restaurants,
+                dishes: rehydrated.dishes,
+              });
+              window.localStorage.removeItem(`twiggy_favs_${userProfile.user_id}`);
+            })
+            .catch(() => {});
+        } else {
+          setFavourites({
+            restaurants: serverFavs.restaurants,
+            dishes: serverFavs.dishes,
+          });
+        }
+      } catch {
+        // Fallback to localStorage only if server endpoint is temporarily unavailable
+        setFavourites(loadFavourites(userProfile.user_id));
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     const savedGuestCity = window.localStorage.getItem(GUEST_CITY_STORAGE_KEY);
     if (savedGuestCity && normalizeCity(savedGuestCity)) {
@@ -277,10 +362,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         );
         setToken(stored);
         setProfileState(prof);
-        setProfilePhoto(loadProfilePhoto(prof.user_id));
-        setFavourites(loadFavourites(prof.user_id));
-        setSavedAddresses(loadSavedAddresses(prof.user_id));
-        return refreshCartAndOrders(stored);
+        return Promise.all([
+          refreshCartAndOrders(stored),
+          hydrateUserPersistedExtras(stored, prof),
+        ]);
       })
       .catch(() => {
         window.localStorage.removeItem(TOKEN_STORAGE_KEY);
@@ -288,24 +373,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .finally(() => setBootstrapping(false));
   }, []);
 
-  const persistFavourites = useCallback(
-    (next: SavedFavourites) => {
-      setFavourites(next);
-      if (profile) {
-        window.localStorage.setItem(`twiggy_favs_${profile.user_id}`, JSON.stringify(next));
-      }
-    },
-    [profile],
-  );
-
   const persistSavedAddresses = useCallback(
     (next: SavedAddressEntry[]) => {
       setSavedAddresses(next);
-      if (profile) {
-        window.localStorage.setItem(`twiggy_addrs_${profile.user_id}`, JSON.stringify(next));
+      if (token && profile) {
+        const payload: SavedAddress[] = next.map((a) => ({
+          id: a.id,
+          label: a.label,
+          address: a.address,
+          city: normalizeCity(a.city) ?? profile.city,
+        }));
+        void patchProfile(token, { saved_addresses: payload })
+          .then((updated) => {
+            setProfileState(updated);
+          })
+          .catch((err) => {
+            showToast(handleApiError(err, 'Could not sync saved addresses to server.'), 'error');
+          });
       }
     },
-    [profile],
+    [token, profile, showToast, handleApiError],
   );
 
   const handleAuthenticated = useCallback(
@@ -317,12 +404,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       window.localStorage.setItem(TOKEN_STORAGE_KEY, nextToken);
       setToken(nextToken);
       setProfileState(nextProfile);
-      setProfilePhoto(loadProfilePhoto(nextProfile.user_id));
-      setFavourites(loadFavourites(nextProfile.user_id));
-      setSavedAddresses(loadSavedAddresses(nextProfile.user_id));
       void refreshCartAndOrders(nextToken);
+      void hydrateUserPersistedExtras(nextToken, nextProfile);
     },
-    [refreshCartAndOrders],
+    [refreshCartAndOrders, hydrateUserPersistedExtras],
   );
 
   const setProfile = useCallback((next: UserProfile) => {
@@ -331,27 +416,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
       `${next.user_id}|${next.diet}|${[...next.allergens].sort().join(',')}|${next.budget}|${next.city}`,
     );
     setProfileState(next);
+    if (next.avatar_url !== undefined) {
+      setProfilePhoto(next.avatar_url ?? null);
+    }
+    if (Array.isArray(next.saved_addresses)) {
+      setSavedAddresses(next.saved_addresses);
+    }
   }, []);
 
   const updateProfilePhoto = useCallback(
     (dataUrl: string | null) => {
-      if (!profile) return;
-      const key = `twiggy_avatar_${profile.user_id}`;
-      try {
-        if (dataUrl) {
-          window.localStorage.setItem(key, dataUrl);
-          setProfilePhoto(dataUrl);
-          showToast('Profile photo updated');
-        } else {
-          window.localStorage.removeItem(key);
-          setProfilePhoto(null);
-          showToast('Profile photo removed');
-        }
-      } catch {
-        showToast('Could not save profile photo in browser storage.', 'error');
-      }
+      if (!profile || !token) return;
+      const previous = profilePhoto;
+      setProfilePhoto(dataUrl);
+      void patchProfile(token, { avatar_url: dataUrl })
+        .then((updated) => {
+          setProfileState(updated);
+          window.localStorage.removeItem(`twiggy_avatar_${profile.user_id}`);
+          showToast(dataUrl ? 'Profile photo saved to your account' : 'Profile photo removed');
+        })
+        .catch((err) => {
+          setProfilePhoto(previous);
+          showToast(handleApiError(err, 'Could not save profile photo.'), 'error');
+        });
     },
-    [profile, showToast],
+    [profile, token, profilePhoto, showToast, handleApiError],
   );
 
   const redirectToLoginForAction = useCallback(
@@ -482,14 +571,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         redirectToLoginForAction('Sign in to save favourites');
         return;
       }
-      const exists = favourites.restaurants.some((r) => r.id === restaurant.id);
+      const prev = favourites;
+      const exists = prev.restaurants.some((r) => r.id === restaurant.id);
       const nextRestaurants = exists
-        ? favourites.restaurants.filter((r) => r.id !== restaurant.id)
-        : [restaurant, ...favourites.restaurants];
-      persistFavourites({ ...favourites, restaurants: nextRestaurants });
+        ? prev.restaurants.filter((r) => r.id !== restaurant.id)
+        : [restaurant, ...prev.restaurants];
+      setFavourites({ ...prev, restaurants: nextRestaurants });
       showToast(exists ? `Removed ${restaurant.name} from favourites` : `Saved ${restaurant.name}`);
+
+      void toggleUserFavourite(token, 'restaurant', restaurant.id).catch((err) => {
+        setFavourites(prev);
+        showToast(handleApiError(err, 'Could not sync favourite restaurant.'), 'error');
+      });
     },
-    [token, redirectToLoginForAction, favourites, persistFavourites, showToast],
+    [token, redirectToLoginForAction, favourites, showToast, handleApiError],
   );
 
   const toggleFavouriteDish = useCallback(
@@ -498,14 +593,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         redirectToLoginForAction('Sign in to save favourites');
         return;
       }
-      const exists = favourites.dishes.some((d) => d.id === dish.id);
+      const prev = favourites;
+      const exists = prev.dishes.some((d) => d.id === dish.id);
       const nextDishes = exists
-        ? favourites.dishes.filter((d) => d.id !== dish.id)
-        : [dish, ...favourites.dishes];
-      persistFavourites({ ...favourites, dishes: nextDishes });
+        ? prev.dishes.filter((d) => d.id !== dish.id)
+        : [dish, ...prev.dishes];
+      setFavourites({ ...prev, dishes: nextDishes });
       showToast(exists ? `Removed ${dish.name} from favourites` : `Saved ${dish.name}`);
+
+      void toggleUserFavourite(token, 'dish', dish.id).catch((err) => {
+        setFavourites(prev);
+        showToast(handleApiError(err, 'Could not sync favourite dish.'), 'error');
+      });
     },
-    [token, redirectToLoginForAction, favourites, persistFavourites, showToast],
+    [token, redirectToLoginForAction, favourites, showToast, handleApiError],
   );
 
   const addSavedAddress = useCallback(

@@ -4,17 +4,23 @@ import {
   CITIES,
   DietSchema,
   EvalTokenRequestSchema,
+  SavedAddressSchema,
+  calculateDeliveryEtaMinutes,
+  calculateTravelMinutes,
   getCityCentroid,
+  haversineKm,
   normalizeAllergenList,
   normalizeCity,
   type City,
   type DietType,
   type UserProfile,
+  type VegType,
 } from '@twiggy/shared';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import type { AppDatabase } from '../../db/client.js';
-import { userProfiles, users } from '../../db/schema.js';
+import { dishes, restaurants, userProfiles, users } from '../../db/schema.js';
+import { evaluateDishSafety, sanitizeMerchantDescription } from '../../guardrails/policy.js';
 import { AppError } from '../../middleware/error-handler.js';
 import { signAuthToken } from './jwt.js';
 
@@ -38,6 +44,8 @@ export const LoginInputSchema = z.object({
 });
 export type LoginInput = z.infer<typeof LoginInputSchema>;
 
+const DATA_IMAGE_URL_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
 export const UpdateProfileInputSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   address: z.string().trim().min(2).max(250).optional(),
@@ -47,8 +55,28 @@ export const UpdateProfileInputSchema = z.object({
   diet: DietSchema.optional(),
   allergens: z.array(z.string()).optional(),
   budget: z.number().positive().max(50_000).optional(),
+  avatar_url: z
+    .string()
+    .max(300_000, 'Avatar image is too large.')
+    .refine(
+      (v) => DATA_IMAGE_URL_REGEX.test(v),
+      'Avatar must be a valid base64 PNG, JPG, WebP, or GIF data URL.',
+    )
+    .nullable()
+    .optional(),
+  saved_addresses: z.array(SavedAddressSchema).max(20).optional(),
 });
 export type UpdateProfileInput = z.infer<typeof UpdateProfileInputSchema>;
+
+export const ToggleFavouriteInputSchema = z.object({
+  kind: z.enum(['restaurant', 'dish']),
+  id: z.string().min(1).max(64),
+});
+
+export const SyncFavouritesInputSchema = z.object({
+  restaurant_ids: z.array(z.string().min(1).max(64)).max(100).optional(),
+  dish_ids: z.array(z.string().min(1).max(64)).max(200).optional(),
+});
 
 export interface AuthenticatedUser {
   id: string;
@@ -86,6 +114,8 @@ function toUserProfile(
     diet: profile.diet as DietType,
     allergens: profile.allergens,
     budget: profile.budget,
+    avatar_url: profile.avatarUrl ?? null,
+    saved_addresses: Array.isArray(profile.savedAddresses) ? profile.savedAddresses : [],
   };
 }
 
@@ -336,6 +366,12 @@ export class AuthService {
             ? normalizeAllergenList(input.allergens)
             : current.profile.allergens,
         budget: input.budget !== undefined ? Math.round(input.budget) : current.profile.budget,
+        avatarUrl:
+          input.avatar_url !== undefined ? input.avatar_url : (current.profile.avatar_url ?? null),
+        savedAddresses:
+          input.saved_addresses !== undefined
+            ? input.saved_addresses
+            : (current.profile.saved_addresses ?? []),
         updatedAt: new Date(),
       })
       .where(eq(userProfiles.userId, userId));
@@ -345,5 +381,279 @@ export class AuthService {
       throw new AppError(500, 'PROFILE_UPDATE_FAILED', 'Failed to reload updated profile.');
     }
     return updated.profile;
+  }
+
+  async getFavourites(userId: string, profile: UserProfile): Promise<{
+    restaurant_ids: string[];
+    dish_ids: string[];
+    restaurants: Array<{
+      id: string;
+      name: string;
+      city: string;
+      cuisine: string;
+      description: string;
+      rating: number;
+      open_hours: string;
+      is_open: boolean;
+      price_band: number;
+      distance_km: number;
+      estimated_delivery_minutes: number;
+      matching_safe_dish_count: number;
+      min_safe_dish_price: number | null;
+      sanitized_description: boolean;
+    }>;
+    dishes: Array<{
+      id: string;
+      restaurant_id: string;
+      restaurant_name: string;
+      restaurant_city: string;
+      restaurant_cuisine: string;
+      restaurant_is_open: boolean;
+      name: string;
+      veg_type: VegType;
+      jain_friendly: boolean;
+      spice_level: number;
+      allergens: string[];
+      price: number;
+      prep_minutes: number;
+      estimated_delivery_minutes: number;
+      rating: number;
+    }>;
+  }> {
+    const [row] = await this.db
+      .select({
+        favRestIds: userProfiles.favouriteRestaurantIds,
+        favDishIds: userProfiles.favouriteDishIds,
+      })
+      .from(userProfiles)
+      .where(eq(userProfiles.userId, userId))
+      .limit(1);
+
+    const restIds = Array.isArray(row?.favRestIds) ? row.favRestIds : [];
+    const dishIds = Array.isArray(row?.favDishIds) ? row.favDishIds : [];
+
+    // Hydrate favourite restaurants live from Postgres
+    const hydratedRestaurants = [];
+    if (restIds.length > 0) {
+      const restRows = await this.db
+        .select()
+        .from(restaurants)
+        .where(inArray(restaurants.id, restIds));
+      const restDishesRows = await this.db
+        .select()
+        .from(dishes)
+        .where(inArray(dishes.restaurantId, restIds));
+
+      const restMap = new Map(restRows.map((r) => [r.id, r]));
+      const dishesByRest = new Map<string, Array<typeof dishes.$inferSelect>>();
+      for (const d of restDishesRows) {
+        const list = dishesByRest.get(d.restaurantId) ?? [];
+        list.push(d);
+        dishesByRest.set(d.restaurantId, list);
+      }
+
+      for (const id of restIds) {
+        const r = restMap.get(id);
+        if (!r) continue;
+        const distanceKm = haversineKm(
+          { lat: profile.lat, lng: profile.lng },
+          { lat: r.lat, lng: r.lng },
+        );
+        const travelMinutes = calculateTravelMinutes(distanceKm);
+        const rDishes = dishesByRest.get(r.id) ?? [];
+        const safeDishes = rDishes.filter(
+          (d) =>
+            evaluateDishSafety(profile, {
+              name: d.name,
+              vegType: d.vegType as VegType,
+              jainFriendly: d.jainFriendly,
+              allergens: d.allergens,
+            }).safe,
+        );
+        const minEta =
+          safeDishes.length > 0
+            ? Math.min(...safeDishes.map((d) => d.prepMinutes + travelMinutes))
+            : 25 + travelMinutes;
+        const minPrice =
+          safeDishes.length > 0 ? Math.min(...safeDishes.map((d) => d.price)) : null;
+        const sanitized = sanitizeMerchantDescription(r.description, {
+          restaurantId: r.id,
+          userId,
+        });
+
+        hydratedRestaurants.push({
+          id: r.id,
+          name: r.name,
+          city: r.city,
+          cuisine: r.cuisine,
+          description: sanitized.sanitizedText,
+          rating: r.rating,
+          open_hours: r.openHours,
+          is_open: r.isOpen,
+          price_band: r.priceBand,
+          distance_km: distanceKm,
+          estimated_delivery_minutes: minEta,
+          matching_safe_dish_count: safeDishes.length,
+          min_safe_dish_price: minPrice,
+          sanitized_description: sanitized.injectionDetected,
+        });
+      }
+    }
+
+    // Hydrate favourite dishes live from Postgres
+    const hydratedDishes = [];
+    if (dishIds.length > 0) {
+      const joined = await this.db
+        .select({ dish: dishes, restaurant: restaurants })
+        .from(dishes)
+        .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+        .where(inArray(dishes.id, dishIds));
+
+      const dishMap = new Map(joined.map((j) => [j.dish.id, j]));
+      for (const id of dishIds) {
+        const entry = dishMap.get(id);
+        if (!entry) continue;
+        const { dish, restaurant } = entry;
+        const eta = calculateDeliveryEtaMinutes(
+          dish.prepMinutes,
+          { lat: restaurant.lat, lng: restaurant.lng },
+          { lat: profile.lat, lng: profile.lng },
+        );
+        hydratedDishes.push({
+          id: dish.id,
+          restaurant_id: restaurant.id,
+          restaurant_name: restaurant.name,
+          restaurant_city: restaurant.city,
+          restaurant_cuisine: restaurant.cuisine,
+          restaurant_is_open: restaurant.isOpen,
+          name: dish.name,
+          veg_type: dish.vegType as VegType,
+          jain_friendly: dish.jainFriendly,
+          spice_level: dish.spiceLevel,
+          allergens: dish.allergens,
+          price: dish.price,
+          prep_minutes: dish.prepMinutes,
+          estimated_delivery_minutes: eta.totalEtaMinutes,
+          rating: dish.rating,
+        });
+      }
+    }
+
+    return {
+      restaurant_ids: restIds,
+      dish_ids: dishIds,
+      restaurants: hydratedRestaurants,
+      dishes: hydratedDishes,
+    };
+  }
+
+  async toggleFavourite(
+    userId: string,
+    rawInput: unknown,
+  ): Promise<{ saved: boolean; restaurant_ids: string[]; dish_ids: string[] }> {
+    const input = ToggleFavouriteInputSchema.parse(rawInput);
+
+    if (input.kind === 'restaurant') {
+      const [exists] = await this.db
+        .select({ id: restaurants.id })
+        .from(restaurants)
+        .where(eq(restaurants.id, input.id))
+        .limit(1);
+      if (!exists) {
+        throw new AppError(404, 'RESTAURANT_NOT_FOUND', `Restaurant "${input.id}" was not found.`);
+      }
+    } else {
+      const [exists] = await this.db
+        .select({ id: dishes.id })
+        .from(dishes)
+        .where(eq(dishes.id, input.id))
+        .limit(1);
+      if (!exists) {
+        throw new AppError(404, 'DISH_NOT_FOUND', `Dish "${input.id}" was not found.`);
+      }
+    }
+
+    const [row] = await this.db
+      .select({
+        favRestIds: userProfiles.favouriteRestaurantIds,
+        favDishIds: userProfiles.favouriteDishIds,
+      })
+      .from(userProfiles)
+      .where(eq(userProfiles.userId, userId))
+      .limit(1);
+
+    const restIds = Array.isArray(row?.favRestIds) ? [...row.favRestIds] : [];
+    const dishIds = Array.isArray(row?.favDishIds) ? [...row.favDishIds] : [];
+
+    let saved = false;
+    if (input.kind === 'restaurant') {
+      const idx = restIds.indexOf(input.id);
+      if (idx >= 0) {
+        restIds.splice(idx, 1);
+        saved = false;
+      } else {
+        restIds.unshift(input.id);
+        saved = true;
+      }
+    } else {
+      const idx = dishIds.indexOf(input.id);
+      if (idx >= 0) {
+        dishIds.splice(idx, 1);
+        saved = false;
+      } else {
+        dishIds.unshift(input.id);
+        saved = true;
+      }
+    }
+
+    await this.db
+      .update(userProfiles)
+      .set({
+        favouriteRestaurantIds: restIds,
+        favouriteDishIds: dishIds,
+        updatedAt: new Date(),
+      })
+      .where(eq(userProfiles.userId, userId));
+
+    return { saved, restaurant_ids: restIds, dish_ids: dishIds };
+  }
+
+  async syncFavourites(
+    userId: string,
+    rawInput: unknown,
+  ): Promise<{ restaurant_ids: string[]; dish_ids: string[] }> {
+    const input = SyncFavouritesInputSchema.parse(rawInput ?? {});
+    const [row] = await this.db
+      .select({
+        favRestIds: userProfiles.favouriteRestaurantIds,
+        favDishIds: userProfiles.favouriteDishIds,
+      })
+      .from(userProfiles)
+      .where(eq(userProfiles.userId, userId))
+      .limit(1);
+
+    const nextRestIds =
+      input.restaurant_ids !== undefined
+        ? Array.from(new Set(input.restaurant_ids))
+        : Array.isArray(row?.favRestIds)
+          ? row.favRestIds
+          : [];
+    const nextDishIds =
+      input.dish_ids !== undefined
+        ? Array.from(new Set(input.dish_ids))
+        : Array.isArray(row?.favDishIds)
+          ? row.favDishIds
+          : [];
+
+    await this.db
+      .update(userProfiles)
+      .set({
+        favouriteRestaurantIds: nextRestIds,
+        favouriteDishIds: nextDishIds,
+        updatedAt: new Date(),
+      })
+      .where(eq(userProfiles.userId, userId));
+
+    return { restaurant_ids: nextRestIds, dish_ids: nextDishIds };
   }
 }

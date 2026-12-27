@@ -75,6 +75,14 @@ export const IntentDatasetSchema = z.object({
 });
 export type IntentDatasetRecord = z.infer<typeof IntentDatasetSchema>;
 
+export const SavedAddressSchema = z.object({
+  id: z.string().min(1).max(80),
+  label: z.string().trim().min(1).max(40),
+  address: z.string().trim().min(2).max(250),
+  city: CitySchema,
+});
+export type SavedAddress = z.infer<typeof SavedAddressSchema>;
+
 /** User profile persisted per user (M1) */
 export const UserProfileSchema = z.object({
   user_id: z.string().min(1),
@@ -87,6 +95,8 @@ export const UserProfileSchema = z.object({
   diet: DietSchema,
   allergens: z.array(z.string()),
   budget: z.number().positive(),
+  avatar_url: z.string().nullable().optional(),
+  saved_addresses: z.array(SavedAddressSchema).optional(),
 });
 export type UserProfile = z.infer<typeof UserProfileSchema>;
 

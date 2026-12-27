@@ -15,6 +15,7 @@ import type {
   DietType,
   GroupOrderStatus,
   OrderStatus,
+  SavedAddress,
   VegType,
 } from '@twiggy/shared';
 
@@ -43,6 +44,13 @@ export const userProfiles = pgTable('user_profiles', {
   diet: text('diet').$type<DietType>().notNull().default('veg'),
   allergens: jsonb('allergens').$type<string[]>().notNull().default([]),
   budget: integer('budget').notNull().default(500),
+  avatarUrl: text('avatar_url'),
+  savedAddresses: jsonb('saved_addresses').$type<SavedAddress[]>().notNull().default([]),
+  favouriteRestaurantIds: jsonb('favourite_restaurant_ids')
+    .$type<string[]>()
+    .notNull()
+    .default([]),
+  favouriteDishIds: jsonb('favourite_dish_ids').$type<string[]>().notNull().default([]),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
