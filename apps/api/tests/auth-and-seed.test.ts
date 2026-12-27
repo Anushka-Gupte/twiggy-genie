@@ -260,4 +260,60 @@ describe('Phase 1: Auth, Profile, Eval Token & Idempotent Seed', () => {
     expect(fetchedB.body.profile.avatar_url).toBeNull();
     expect(fetchedB.body.profile.saved_addresses).toEqual([]);
   });
+
+  it('supports two-step forgot-password and single-use reset-password flow', async () => {
+    const email = 'reset.user@twiggy.app';
+    const signupRes = await request(app).post('/api/auth/signup').send({
+      email,
+      password: 'oldpassword123',
+      name: 'Reset Tester',
+      city: 'Bengaluru',
+      diet: 'veg',
+      allergens: [],
+      budget: 400,
+    });
+    expect(signupRes.status).toBe(201);
+
+    // 1. Request reset code
+    const forgotRes = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ email });
+    expect(forgotRes.status).toBe(200);
+    const code = forgotRes.body.reset_code as string;
+    expect(code).toHaveLength(6);
+
+    // 2. Wrong code rejected with 400
+    const badReset = await request(app).post('/api/auth/reset-password').send({
+      email,
+      reset_code: 'WRONG1',
+      new_password: 'newpassword456',
+    });
+    expect(badReset.status).toBe(400);
+
+    // 3. Valid code updates password in Postgres
+    const okReset = await request(app).post('/api/auth/reset-password').send({
+      email,
+      reset_code: code,
+      new_password: 'newpassword456',
+    });
+    expect(okReset.status).toBe(200);
+
+    // 4. Old password fails, new password logs in, and code cannot be reused
+    const oldLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email, password: 'oldpassword123' });
+    expect(oldLogin.status).toBe(401);
+
+    const newLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email, password: 'newpassword456' });
+    expect(newLogin.status).toBe(200);
+
+    const reuseReset = await request(app).post('/api/auth/reset-password').send({
+      email,
+      reset_code: code,
+      new_password: 'anotherpassword789',
+    });
+    expect(reuseReset.status).toBe(400);
+  });
 });

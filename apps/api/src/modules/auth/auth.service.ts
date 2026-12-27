@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import {
   CITIES,
@@ -43,6 +43,32 @@ export const LoginInputSchema = z.object({
   password: z.string().min(1),
 });
 export type LoginInput = z.infer<typeof LoginInputSchema>;
+
+export const ForgotPasswordInputSchema = z.object({
+  email: z.string().trim().email().transform((v) => v.toLowerCase()),
+});
+
+export const ResetPasswordInputSchema = z.object({
+  email: z.string().trim().email().transform((v) => v.toLowerCase()),
+  reset_code: z.string().trim().min(4).max(32),
+  new_password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+});
+
+const RESET_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const RESET_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateResetCode(): string {
+  const bytes = randomBytes(6);
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += RESET_CODE_ALPHABET[bytes[i]! % RESET_CODE_ALPHABET.length];
+  }
+  return code;
+}
+
+function hashResetCode(code: string): string {
+  return createHash('sha256').update(code.trim().toUpperCase()).digest('hex');
+}
 
 const DATA_IMAGE_URL_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
@@ -120,11 +146,99 @@ function toUserProfile(
 }
 
 export class AuthService {
+  private readonly pendingPasswordResets = new Map<
+    string,
+    { userId: string; codeHash: string; expiresAt: number }
+  >();
+
   constructor(
     private readonly db: AppDatabase,
     private readonly jwtSecret: string,
     private readonly jwtExpiresIn: string = '7d',
   ) {}
+
+  async requestPasswordReset(rawInput: unknown): Promise<{
+    ok: true;
+    email: string;
+    reset_code: string;
+    expires_in_minutes: number;
+    message: string;
+  }> {
+    const input = ForgotPasswordInputSchema.parse(rawInput);
+
+    const [user] = await this.db
+      .select()
+      .from(users)
+      .where(eq(users.email, input.email))
+      .limit(1);
+
+    if (!user || user.isEvalUser) {
+      throw new AppError(
+        404,
+        'ACCOUNT_NOT_FOUND',
+        'No account found with that email address.',
+      );
+    }
+
+    const code = generateResetCode();
+    this.pendingPasswordResets.set(user.email, {
+      userId: user.id,
+      codeHash: hashResetCode(code),
+      expiresAt: Date.now() + RESET_CODE_TTL_MS,
+    });
+
+    return {
+      ok: true,
+      email: user.email,
+      reset_code: code,
+      expires_in_minutes: 10,
+      message: 'Verification code generated. Enter it below to set a new password.',
+    };
+  }
+
+  async resetPassword(rawInput: unknown): Promise<{ ok: true; message: string }> {
+    const input = ResetPasswordInputSchema.parse(rawInput);
+    const pending = this.pendingPasswordResets.get(input.email);
+
+    if (!pending) {
+      throw new AppError(
+        400,
+        'INVALID_RESET_CODE',
+        'No active reset code found for this email. Request a new code first.',
+      );
+    }
+
+    if (pending.expiresAt <= Date.now()) {
+      this.pendingPasswordResets.delete(input.email);
+      throw new AppError(
+        410,
+        'RESET_CODE_EXPIRED',
+        'This verification code has expired. Please request a new one.',
+      );
+    }
+
+    if (hashResetCode(input.reset_code) !== pending.codeHash) {
+      throw new AppError(
+        400,
+        'INVALID_RESET_CODE',
+        'Invalid verification code. Please check the code and try again.',
+      );
+    }
+
+    const passwordHash = await bcrypt.hash(input.new_password, 10);
+    await this.db
+      .update(users)
+      .set({ passwordHash, updatedAt: new Date() })
+      .where(eq(users.id, pending.userId));
+
+    // Single-use: immediately invalidate after successful reset
+    this.pendingPasswordResets.delete(input.email);
+
+    return {
+      ok: true,
+      message: 'Password updated successfully! Sign in with your new password.',
+    };
+  }
 
   async signup(rawInput: unknown): Promise<{
     token: string;

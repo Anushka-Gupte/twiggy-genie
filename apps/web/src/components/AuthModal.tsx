@@ -27,7 +27,12 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { sanitizeRedirectPath, useApp } from '@/context/AppContext';
-import { loginUser, signupUser } from '@/lib/api-client';
+import {
+  loginUser,
+  requestPasswordReset,
+  resetUserPassword,
+  signupUser,
+} from '@/lib/api-client';
 import { TwiggyLogoMark } from './TwiggyLogo';
 
 interface AuthScreenProps {
@@ -55,7 +60,13 @@ export function AuthModal({ mode }: AuthScreenProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [forgotNotice, setForgotNotice] = useState(false);
+  const [resetMode, setResetMode] = useState(false);
+  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
+  const [resetCodeSent, setResetCodeSent] = useState<string | null>(null);
+  const [resetCodeInput, setResetCodeInput] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [showPassword, setShowPassword] = useState(false);
 
@@ -137,7 +148,6 @@ export function AuthModal({ mode }: AuthScreenProps) {
     e.preventDefault();
     setError(null);
     setSuccessMessage(null);
-    setForgotNotice(false);
 
     const errors = validateForm();
     setFieldErrors(errors);
@@ -169,6 +179,83 @@ export function AuthModal({ mode }: AuthScreenProps) {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to authenticate. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function openForgotPassword() {
+    setResetMode(true);
+    setResetStep('request');
+    setResetCodeSent(null);
+    setResetCodeInput('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setError(null);
+    setSuccessMessage(null);
+    setFieldErrors({});
+  }
+
+  function exitForgotPassword(banner?: string) {
+    setResetMode(false);
+    setResetStep('request');
+    setResetCodeSent(null);
+    setResetCodeInput('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setPassword('');
+    setError(null);
+    setSuccessMessage(banner ?? null);
+  }
+
+  async function handleRequestResetCode(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSuccessMessage(null);
+    if (!email.trim() || !EMAIL_REGEX.test(email.trim())) {
+      setError('Please enter a valid account email address.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await requestPasswordReset(email.trim());
+      setResetCodeSent(res.reset_code);
+      setResetCodeInput(res.reset_code);
+      setResetStep('confirm');
+      setSuccessMessage(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send reset code.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleConfirmResetPassword(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSuccessMessage(null);
+    if (!resetCodeInput.trim()) {
+      setError('Enter the 6-character verification code.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await resetUserPassword({
+        email: email.trim(),
+        reset_code: resetCodeInput.trim(),
+        new_password: newPassword,
+      });
+      exitForgotPassword(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not reset password.');
     } finally {
       setLoading(false);
     }
@@ -267,6 +354,180 @@ export function AuthModal({ mode }: AuthScreenProps) {
           </Link>
 
           <div className="bg-white rounded-2xl border border-[#E9E2DA] shadow-[0_10px_35px_rgba(37,37,37,0.06)] p-6 sm:p-8 space-y-6">
+            {resetMode && mode === 'login' ? (
+              <div className="space-y-5">
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => exitForgotPassword()}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#6B6560] hover:text-[#252525] mb-1"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" /> Back to Sign in
+                  </button>
+                  <h1 className="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-[#252525]">
+                    Reset your password
+                  </h1>
+                  <p className="text-sm text-[#858585]">
+                    {resetStep === 'request'
+                      ? 'Enter your account email to generate a 10-minute verification code.'
+                      : 'Enter your verification code and choose a new password.'}
+                  </p>
+                </div>
+
+                {resetStep === 'request' ? (
+                  <form onSubmit={handleRequestResetCode} noValidate className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="reset-email"
+                        className="block text-xs font-semibold text-[#252525] mb-1.5"
+                      >
+                        Email address
+                      </label>
+                      <input
+                        id="reset-email"
+                        type="email"
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          setError(null);
+                        }}
+                        placeholder="Enter your account email"
+                        className={`${inputBase} border-[#E9E2DA] focus:border-[#F36B43]`}
+                      />
+                    </div>
+
+                    {error && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-700 font-medium"
+                      >
+                        <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                        <span>{error}</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full min-h-[44px] rounded-xl bg-[#F36B43] hover:bg-[#E25B34] disabled:opacity-60 text-white font-semibold py-2.5 px-4 text-sm shadow-sm shadow-[#F36B43]/30 transition-all flex items-center justify-center gap-2"
+                    >
+                      {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                      {loading ? 'Generating code...' : 'Send Reset Code'}
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleConfirmResetPassword} noValidate className="space-y-4">
+                    {resetCodeSent && (
+                      <div className="rounded-xl bg-[#FFF4EB] border border-[#F3D2BE] px-4 py-3 space-y-1">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#D94E26]">
+                          One-Time Verification Code (valid 10 min)
+                        </p>
+                        <p className="font-mono text-lg font-bold tracking-[0.2em] text-[#111111]">
+                          {resetCodeSent}
+                        </p>
+                      </div>
+                    )}
+
+                    <div>
+                      <label
+                        htmlFor="reset-code"
+                        className="block text-xs font-semibold text-[#252525] mb-1.5"
+                      >
+                        Verification code
+                      </label>
+                      <input
+                        id="reset-code"
+                        type="text"
+                        value={resetCodeInput}
+                        onChange={(e) => {
+                          setResetCodeInput(e.target.value.toUpperCase());
+                          setError(null);
+                        }}
+                        placeholder="6-character code"
+                        className={`${inputBase} font-mono tracking-widest uppercase border-[#E9E2DA] focus:border-[#F36B43]`}
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="reset-new-password"
+                        className="block text-xs font-semibold text-[#252525] mb-1.5"
+                      >
+                        New password
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="reset-new-password"
+                          type={showNewPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={newPassword}
+                          onChange={(e) => {
+                            setNewPassword(e.target.value);
+                            setError(null);
+                          }}
+                          placeholder="Create a new password (6+ chars)"
+                          className={`${inputBase} pr-11 border-[#E9E2DA] focus:border-[#F36B43]`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowNewPassword((v) => !v)}
+                          aria-label={showNewPassword ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#858585] hover:text-[#252525]"
+                        >
+                          {showNewPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="reset-confirm-password"
+                        className="block text-xs font-semibold text-[#252525] mb-1.5"
+                      >
+                        Confirm new password
+                      </label>
+                      <input
+                        id="reset-confirm-password"
+                        type={showNewPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={confirmNewPassword}
+                        onChange={(e) => {
+                          setConfirmNewPassword(e.target.value);
+                          setError(null);
+                        }}
+                        placeholder="Re-enter your new password"
+                        className={`${inputBase} border-[#E9E2DA] focus:border-[#F36B43]`}
+                      />
+                    </div>
+
+                    {error && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-700 font-medium"
+                      >
+                        <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                        <span>{error}</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full min-h-[44px] rounded-xl bg-[#F36B43] hover:bg-[#E25B34] disabled:opacity-60 text-white font-semibold py-2.5 px-4 text-sm shadow-sm shadow-[#F36B43]/30 transition-all flex items-center justify-center gap-2"
+                    >
+                      {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                      {loading ? 'Updating password...' : 'Update Password'}
+                    </button>
+                  </form>
+                )}
+              </div>
+            ) : (
+              <>
             <div className="space-y-1.5">
               <h1 className="font-display text-2xl sm:text-[26px] font-bold tracking-tight text-[#252525]">
                 {mode === 'login' ? 'Welcome back!' : 'Create your account'}
@@ -368,7 +629,7 @@ export function AuthModal({ mode }: AuthScreenProps) {
                   {mode === 'login' && (
                     <button
                       type="button"
-                      onClick={() => setForgotNotice((prev) => !prev)}
+                      onClick={openForgotPassword}
                       className="text-xs font-medium text-[#F36B43] hover:text-[#E25B34] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F36B43]/40 rounded transition-colors"
                     >
                       Forgot password?
@@ -409,12 +670,6 @@ export function AuthModal({ mode }: AuthScreenProps) {
                 {fieldErrors.password && (
                   <p id="auth-password-error" className="mt-1 text-xs text-red-600">
                     {fieldErrors.password}
-                  </p>
-                )}
-                {forgotNotice && mode === 'login' && (
-                  <p className="mt-2 rounded-lg bg-[#FFF8F1] border border-[#E9E2DA] px-3 py-2 text-xs text-[#55514D]">
-                    Password recovery is managed by your account administrator. Need a fresh profile?
-                    Select <strong className="text-[#252525]">Sign up</strong> below.
                   </p>
                 )}
               </div>
@@ -660,6 +915,8 @@ export function AuthModal({ mode }: AuthScreenProps) {
                 </>
               )}
             </p>
+              </>
+            )}
           </div>
 
           <div

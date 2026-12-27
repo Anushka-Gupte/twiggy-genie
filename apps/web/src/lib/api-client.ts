@@ -212,6 +212,30 @@ export async function loginUser(payload: {
   });
 }
 
+export async function requestPasswordReset(email: string): Promise<{
+  ok: true;
+  email: string;
+  reset_code: string;
+  expires_in_minutes: number;
+  message: string;
+}> {
+  return apiFetch('/api/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function resetUserPassword(payload: {
+  email: string;
+  reset_code: string;
+  new_password: string;
+}): Promise<{ ok: true; message: string }> {
+  return apiFetch('/api/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function fetchProfile(token: string): Promise<UserProfile> {
   const res = await apiFetch<{ profile: UserProfile }>('/api/profile', { token });
   return res.profile;
