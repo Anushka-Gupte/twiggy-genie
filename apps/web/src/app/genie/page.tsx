@@ -8,18 +8,24 @@ import {
   Clock,
   Flame,
   IndianRupee,
+  Languages,
   Leaf,
   Loader2,
+  Mic,
+  MicOff,
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
   Salad,
   ShieldCheck,
   ShoppingBag,
+  Sun,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CartSidebar } from '@/components/CartSidebar';
 import { ChatMarkdown } from '@/components/genie/ChatMarkdown';
 import { ContextualActions } from '@/components/genie/ContextualActions';
@@ -29,11 +35,13 @@ import {
   extractRecommendedDishes,
   extractRecommendedRestaurants,
 } from '@/components/genie/GenieDishCards';
+import { useVoiceOrdering } from '@/components/genie/useVoiceOrdering';
 import { LiveOrderTracker } from '@/components/LiveOrderTracker';
 import { ProtectedRoute } from '@/components/NavigationChrome';
 import { ToolCallTrace } from '@/components/ToolCallTrace';
 import { TwiggyLogoMark } from '@/components/TwiggyLogo';
 import { useApp } from '@/context/AppContext';
+import { getTimeOfDayMealContext } from '@/lib/time-of-day';
 
 const WELCOME_SUGGESTIONS = [
   {
@@ -127,10 +135,13 @@ function GenieChatWorkspace() {
 
   const activeToken = token || '';
   const activeProfile = profile!;
+  const timeOfDay = useMemo(() => getTimeOfDayMealContext(), []);
+  const speakTextRef = useRef<(text: string) => void>(() => {});
 
   const {
     messages,
     input,
+    setInput,
     handleInputChange,
     handleSubmit,
     append,
@@ -141,10 +152,20 @@ function GenieChatWorkspace() {
     api: '/api/chat',
     headers: { Authorization: `Bearer ${activeToken}` },
     body: { provider: 'auto' },
-    onFinish: () => {
+    onFinish: (message) => {
       void refreshCartAndOrders();
+      if (message?.content) {
+        speakTextRef.current(message.content);
+      }
     },
   });
+
+  const voice = useVoiceOrdering({
+    onTranscript: (text) => {
+      setInput(text);
+    },
+  });
+  speakTextRef.current = voice.speakText;
 
   const isStreaming = status === 'submitted' || status === 'streaming';
   const queryPrompt = searchParams.get('q');
@@ -248,6 +269,38 @@ function GenieChatWorkspace() {
           </Link>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Voice Replies Toggle (Speech-Out) */}
+            {voice.speechOutSupported && (
+              <button
+                type="button"
+                onClick={voice.isSpeaking ? voice.stopSpeaking : voice.toggleVoiceOutput}
+                aria-pressed={voice.voiceOutputEnabled}
+                title={
+                  voice.isSpeaking
+                    ? 'Stop speaking'
+                    : voice.voiceOutputEnabled
+                      ? 'Voice replies ON (click to mute)'
+                      : 'Read Genie replies aloud'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  voice.isSpeaking
+                    ? 'bg-[#F36B43] border-[#F36B43] text-white'
+                    : voice.voiceOutputEnabled
+                      ? 'bg-[#FFEFE6] border-[#F3D2BE] text-[#E0562F]'
+                      : 'bg-white hover:bg-[#FFEFE6] border-[#E7DACD] text-[#57534E] hover:text-[#111111]'
+                }`}
+              >
+                {voice.voiceOutputEnabled ? (
+                  <Volume2 className="w-3.5 h-3.5" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {voice.isSpeaking ? 'Speaking...' : voice.voiceOutputEnabled ? 'Voice On' : 'Voice'}
+                </span>
+              </button>
+            )}
+
             {/* Desktop Collapsible Live Cart Toggle */}
             <button
               type="button"
@@ -330,8 +383,20 @@ function GenieChatWorkspace() {
                   preview every order before you confirm.
                 </p>
 
-                {/* Suggestion Chips */}
+                {/* Suggestion Chips (Core + Time-of-Day + Hinglish) */}
                 <div className="w-full max-w-xl flex flex-wrap items-center justify-center gap-2.5">
+                  {timeOfDay.quickChips[0] && (
+                    <button
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={() => sendMessageText(timeOfDay.quickChips[0]!.prompt)}
+                      className="inline-flex items-center gap-2 rounded-full bg-[#FFEFE6] hover:bg-[#F36B43] border border-[#F3D2BE] hover:border-[#F36B43] px-4 py-2.5 text-xs sm:text-[13px] font-semibold text-[#D94E26] hover:text-white shadow-[0_2px_8px_rgba(37,37,37,0.03)] transition-all disabled:opacity-50"
+                    >
+                      <Sun className="w-3.5 h-3.5" />
+                      {timeOfDay.quickChips[0].label}
+                    </button>
+                  )}
+
                   {WELCOME_SUGGESTIONS.map((item) => {
                     const Icon = item.icon;
                     return (
@@ -347,6 +412,18 @@ function GenieChatWorkspace() {
                       </button>
                     );
                   })}
+
+                  <button
+                    type="button"
+                    disabled={isStreaming}
+                    onClick={() =>
+                      sendMessageText('Kuch chatpata aur tasty 300 ke andar suggest karo')
+                    }
+                    className="inline-flex items-center gap-2 rounded-full bg-white hover:bg-[#FFEFE6] border border-[#E7DACD] hover:border-[#F36B43] px-4 py-2.5 text-xs sm:text-[13px] font-semibold text-[#252525] hover:text-[#D94E26] shadow-[0_2px_8px_rgba(37,37,37,0.03)] transition-all disabled:opacity-50"
+                  >
+                    <Languages className="w-3.5 h-3.5 text-[#F36B43]" />
+                    Hinglish: Kuch chatpata under ₹300
+                  </button>
                 </div>
               </div>
             </div>
@@ -497,9 +574,18 @@ function GenieChatWorkspace() {
           )}
         </div>
 
-        {/* 6. Fixed Bottom Chat Composer */}
+        {/* 6. Fixed Bottom Chat Composer with Voice Ordering (Speech-In) */}
         <div className="shrink-0 border-t border-[#EFE3D7] bg-[#FFF8F1] px-4 sm:px-6 pt-3 pb-3 sm:pb-4">
           <form onSubmit={handleSubmit} className="max-w-3xl mx-auto">
+            {voice.isListening && (
+              <div className="mb-2 flex items-center justify-center gap-2 text-xs font-medium text-[#D94E26]">
+                <span className="w-2 h-2 rounded-full bg-[#F36B43] animate-ping" />
+                <span>Listening... speak in English or Hinglish</span>
+              </div>
+            )}
+            {voice.voiceError && !voice.isListening && (
+              <p className="mb-2 text-center text-xs text-red-700">{voice.voiceError}</p>
+            )}
             <div className="flex items-end gap-2 rounded-2xl border border-[#E5D8CA] bg-white px-3.5 py-2 shadow-[0_6px_20px_rgba(37,37,37,0.05)] focus-within:border-[#F36B43] focus-within:ring-2 focus-within:ring-[#F36B43]/15 transition-all">
               <textarea
                 ref={textareaRef}
@@ -508,10 +594,34 @@ function GenieChatWorkspace() {
                 onChange={handleInputChange}
                 onKeyDown={handleComposerKeyDown}
                 disabled={isStreaming}
-                placeholder="Tell Genie what you're craving..."
+                placeholder="Tell Genie what you're craving (English or Hinglish)..."
                 aria-label="Tell Genie what you're craving"
                 className="flex-1 resize-none bg-transparent py-1.5 text-sm text-[#111111] placeholder:text-[#8C847C] focus:outline-none disabled:opacity-60 max-h-[120px] leading-relaxed"
               />
+              {voice.speechInSupported && (
+                <button
+                  type="button"
+                  disabled={isStreaming}
+                  onClick={voice.toggleListening}
+                  aria-label={voice.isListening ? 'Stop voice input' : 'Start voice ordering'}
+                  title={
+                    voice.isListening
+                      ? 'Stop listening'
+                      : 'Speak your order (English or Hinglish)'
+                  }
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-all disabled:opacity-45 ${
+                    voice.isListening
+                      ? 'bg-[#F36B43] text-white ring-4 ring-[#F36B43]/25'
+                      : 'bg-[#FFF3EA] hover:bg-[#FFE6D6] text-[#E0562F]'
+                  }`}
+                >
+                  {voice.isListening ? (
+                    <MicOff className="w-4 h-4" />
+                  ) : (
+                    <Mic className="w-4 h-4" />
+                  )}
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={isStreaming || !input.trim()}
@@ -528,7 +638,7 @@ function GenieChatWorkspace() {
             <p className="hidden sm:block text-[11px] text-[#9A9188] text-center mt-1.5">
               Press <kbd className="font-sans font-semibold text-[#6B6560]">Enter</kbd> to send ·{' '}
               <kbd className="font-sans font-semibold text-[#6B6560]">Shift + Enter</kbd> for a new
-              line
+              line · English, Hinglish &amp; Voice supported
             </p>
           </form>
         </div>

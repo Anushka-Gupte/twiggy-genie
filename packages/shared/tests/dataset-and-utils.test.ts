@@ -91,9 +91,14 @@ describe('Guardrail & ETA utilities', () => {
     expect(checkDietCompatibility('nonveg', nonvegDish).allowed).toBe(true);
   });
 
-  it('catches structured allergens, synonyms, veg_type=egg, and dish-name keywords', () => {
+  it('catches structured allergens, synonyms (including Hinglish), veg_type=egg, and dish-name keywords', () => {
     expect(normalizeAllergen('Peanuts')).toBe('peanut');
     expect(normalizeAllergen('Tree Nuts')).toBe('tree_nut');
+    expect(normalizeAllergen('mungfali')).toBe('peanut');
+    expect(normalizeAllergen('kaju')).toBe('tree_nut');
+    expect(normalizeAllergen('doodh')).toBe('dairy');
+    expect(normalizeAllergen('anda')).toBe('egg');
+    expect(normalizeAllergen('jhinga')).toBe('shellfish');
 
     expect(
       checkAllergenSafety(['peanuts'], {

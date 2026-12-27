@@ -66,7 +66,7 @@ const BASE_DISH_SOURCE_FILES = {
   'Medu Vada': 'medu wada.jpg',
   'Rava Upma': 'rava upma.webp',
   'Lemon Rice': 'lemon rice.webp',
-  'Chettinad Chicken': 'chettinad chicken.avif',
+  'Chettinad Chicken': 'chettinad chicken new.jpg',
   // Street Food
   'Pani Puri': 'pani puri_new.jpg',
   'Pav Bhaji': 'Pav-bhaji.jpg',

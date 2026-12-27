@@ -3,6 +3,7 @@
 import {
   AlertCircle,
   ArrowRight,
+  Clock,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -26,6 +27,11 @@ import {
 } from '@/lib/api-client';
 import { groupDishesByVariant } from '@/lib/dish-grouping';
 import { getCuisineImage } from '@/lib/food-images';
+import {
+  diversifyDishGroups,
+  getTimeOfDayMealContext,
+  selectTimeOfDayDishGroups,
+} from '@/lib/time-of-day';
 
 const QUICK_SUGGESTIONS: ReadonlyArray<{ label: string; prompt: string }> = [
   { label: 'Spicy food', prompt: 'Find spicy food within my budget that arrives fast' },
@@ -65,6 +71,7 @@ export default function HomePage() {
   const [aiQuery, setAiQuery] = useState('');
   const [cuisines, setCuisines] = useState<CuisineSummaryItem[]>([]);
   const [pickedDishes, setPickedDishes] = useState<DiscoverDishItem[]>([]);
+  const [timeOfDayPool, setTimeOfDayPool] = useState<DiscoverDishItem[]>([]);
   const [restaurants, setRestaurants] = useState<RestaurantCardData[]>([]);
   const [discoveryDishes, setDiscoveryDishes] = useState<DiscoverDishItem[]>([]);
   const [dishFilter, setDishFilter] = useState<DishFilterTab>('all');
@@ -85,12 +92,18 @@ export default function HomePage() {
         open_only: true,
         limit: 42,
       }),
+      fetchDishes(token, {
+        city: effectiveProfile.city,
+        open_only: true,
+        limit: 60,
+      }),
       fetchRestaurants(token, { city: effectiveProfile.city, open_only: true, limit: 6 }),
     ])
-      .then(([cuisineRes, pickedRes, restRes]) => {
+      .then(([cuisineRes, pickedRes, allSafeRes, restRes]) => {
         if (cancelled) return;
         setCuisines(cuisineRes.cuisines);
         setPickedDishes(pickedRes.dishes);
+        setTimeOfDayPool(allSafeRes.dishes);
         setRestaurants(restRes.restaurants);
       })
       .catch((err) => {
@@ -156,12 +169,22 @@ export default function HomePage() {
     dishFilter,
   ]);
 
+  const timeOfDay = useMemo(() => getTimeOfDayMealContext(), []);
+  const timeOfDayGroups = useMemo(
+    () =>
+      selectTimeOfDayDishGroups(
+        groupDishesByVariant(timeOfDayPool),
+        timeOfDay.featuredCuisines,
+        3,
+      ),
+    [timeOfDayPool, timeOfDay.featuredCuisines],
+  );
   const pickedGroups = useMemo(
-    () => groupDishesByVariant(pickedDishes).slice(0, 6),
+    () => diversifyDishGroups(groupDishesByVariant(pickedDishes), 6),
     [pickedDishes],
   );
   const discoveryGroups = useMemo(
-    () => groupDishesByVariant(discoveryDishes).slice(0, 9),
+    () => diversifyDishGroups(groupDishesByVariant(discoveryDishes), 9),
     [discoveryDishes],
   );
 
@@ -302,6 +325,63 @@ export default function HomePage() {
           </div>
         </div>
       )}
+
+      {/* 1.5 Time-of-Day Smart Meal Suggestions + Curated Dish Cards */}
+      <section className="bg-[#FFF8F1] border-b border-[#EFE2D5]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+            <div className="space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFEFE6] border border-[#F3D2BE] px-3 py-1 text-[11px] font-semibold text-[#D94E26]">
+                <Clock className="w-3 h-3" aria-hidden="true" />
+                {timeOfDay.badge}
+              </span>
+              <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#111111]">
+                {timeOfDay.greeting} — {timeOfDay.headline}
+              </h2>
+              <p className="text-sm text-[#6B6560]">{timeOfDay.subtext}</p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {timeOfDay.quickChips.map((chip) => (
+                <Link
+                  key={chip.label}
+                  href={`/genie?q=${encodeURIComponent(chip.prompt)}`}
+                  className="group inline-flex items-center gap-1.5 rounded-full bg-white hover:bg-[#F36B43] border border-[#E7DACD] hover:border-[#F36B43] px-3.5 py-1.5 text-xs font-semibold text-[#252525] hover:text-white shadow-2xs transition-colors"
+                >
+                  <Sparkles className="w-3 h-3 text-[#F36B43] group-hover:text-white" />
+                  {chip.label}
+                </Link>
+              ))}
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="h-80 rounded-2xl bg-white border border-[#E9E2DA] animate-pulse"
+                />
+              ))}
+            </div>
+          ) : timeOfDayGroups.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {timeOfDayGroups.map((group) => (
+                <DishGroupCard
+                  key={`tod-${group.groupKey}`}
+                  group={group}
+                  cartQtyByDish={cartQtyByDish}
+                  isFavourite={group.variants.some((v) => favouriteDishIds.has(v.id))}
+                  busy={cartBusy}
+                  onAddSingle={(d) => void addDish(d)}
+                  onSetSingleQty={(id, q) => void updateCartQty(id, q)}
+                  onToggleFavourite={toggleFavouriteDish}
+                />
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </section>
 
       {/* 2. Cuisine Categories Band */}
       <section id="discover-cuisines" className="bg-[#FDF1E6] border-b border-[#EFE2D5]">
